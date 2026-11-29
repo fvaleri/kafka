@@ -405,12 +405,8 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
                     tp, current.stateEpoch(), stateEpoch);
             throw Errors.FENCED_STATE_EPOCH.exception();
         }
-        MirrorPartitionMetadata existing = current.metadata();
-        if (!MirrorPartitionMetadata.isValidStateTransition(existing.state(), state)) {
-            log.warn("Skipping invalid partition {} transition from {} to {}", tp, existing.state(), state);
-            return new CoordinatorResult<>(List.of(), current.stateEpoch());
-        }
 
+        MirrorPartitionMetadata existing = current.metadata();
         int newLeaderEpoch = leaderEpoch != -1 ? leaderEpoch : current.leaderEpoch();
         int newStateEpoch = current.stateEpoch() + 1;
         MirrorPartitionMetadata updated = new MirrorPartitionMetadata.Builder(existing)

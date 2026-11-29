@@ -677,14 +677,14 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
                         return;
                     }
                     if (data.errorCode() != Errors.NONE.code()) {
-                        log.warn("Local coordinator write failed with top-level error: {}",
+                        log.warn("Local coordinator write failed with error: {}",
                                 Errors.forCode(data.errorCode()));
                         localWrites.forEach((topic, writes) -> writes.forEach(write -> {
                             TopicPartition tp = new TopicPartition(topic, write.partition());
                             scheduleRetry(tp.toString(),
                                 () -> refreshAndPersistState(mirrorName, tp,
                                     targetState, errorMessage, nonRetryable, data.errorMessage()),
-                                RETRY_BACKOFF_MS, "Local write top-level error: " + data.errorMessage());
+                                RETRY_BACKOFF_MS, "Local write error: " + data.errorMessage());
                         }));
                         return;
                     }
@@ -710,14 +710,14 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
                         return;
                     }
                     if (res.data().errorCode() != Errors.NONE.code()) {
-                        log.warn("Remote coordinator write failed with top-level error: {}",
+                        log.warn("Remote coordinator write failed with error: {}",
                                 Errors.forCode(res.data().errorCode()));
                         remoteWrites.forEach((topic, writes) -> writes.forEach(write -> {
                             TopicPartition tp = new TopicPartition(topic, write.partition());
                             scheduleRetry(tp.toString(),
                                 () -> refreshAndPersistState(mirrorName, tp,
                                     targetState, errorMessage, nonRetryable, res.data().errorMessage()),
-                                RETRY_BACKOFF_MS, "Remote write top-level error: " + res.data().errorMessage());
+                                RETRY_BACKOFF_MS, "Remote write error: " + res.data().errorMessage());
                         }));
                         return;
                     }
@@ -748,11 +748,6 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
             }
             pendingStateTransitions.put(tp, targetState);
 
-            if (!MirrorPartitionMetadata.isValidStateTransition(currentState, targetState)) {
-                log.warn("Skipping state transition for partition {}. Reason: Transition from {} to {} is invalid.",
-                        tp, currentState, targetState);
-                continue;
-            }
             if (targetState == MirrorPartitionState.FAILED) {
                 log.info("Transitioning partition {} from {} to {} due to {}{}",
                         tp, currentState, targetState, errorMessage,
