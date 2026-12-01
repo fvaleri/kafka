@@ -23,7 +23,7 @@ import kafka.log.LogManager
 import kafka.server.HostedPartition.Online
 import kafka.server.QuotaFactory.QuotaManagers
 import kafka.server.ReplicaManager._
-import kafka.server.mirror.{MirrorFetcherManager, MirrorMetadataManager, MirrorOffsetInfo}
+import kafka.server.mirror.{MirrorFetcherManager, MirrorMetadataCache, MirrorMetadataManager, MirrorOffsetInfo}
 import kafka.server.share.DelayedShareFetch
 import kafka.utils._
 import org.apache.kafka.common.config.{ConfigResource, TopicConfig}
@@ -48,7 +48,6 @@ import org.apache.kafka.common.requests.ProduceResponse.PartitionResponse
 import org.apache.kafka.common.requests._
 import org.apache.kafka.common.utils.{Exit, Time, Utils}
 import org.apache.kafka.common._
-import kafka.server.mirror.MirrorLeaderCache
 import org.apache.kafka.coordinator.transaction.{AddPartitionsToTxnConfig, TransactionLogConfig}
 import org.apache.kafka.image.{LocalReplicaChanges, MetadataImage, TopicsDelta}
 import org.apache.kafka.metadata.LeaderConstants.NO_LEADER
@@ -233,7 +232,7 @@ class ReplicaManager(val config: KafkaConfig,
                      addPartitionsToTxnManager: Option[AddPartitionsToTxnManager] = None,
                      val directoryEventHandler: DirectoryEventHandler = DirectoryEventHandler.NOOP,
                      val defaultActionQueue: ActionQueue = new DelayedActionQueue,
-                     val mirrorCache: Option[MirrorLeaderCache] = None,
+                     val mirrorCache: Option[MirrorMetadataCache] = None,
                      val mirrorManager: Option[MirrorMetadataManager] = None
                      ) extends Logging {
   private val metricsGroup = new KafkaMetricsGroup(this.getClass)
@@ -1825,7 +1824,7 @@ class ReplicaManager(val config: KafkaConfig,
             val entry = mirrorCache.get.getPartitionMetadata(
               new org.apache.kafka.server.mirror.MirrorPartition(
                 mirrorName.get(),
-                mirrorCache.get.getTopicId(partition.topicPartition.topic()),
+                metadataCache.getTopicId(partition.topicPartition.topic()),
                 partition.topicPartition.partition()))
             if (entry != null) entry.state() else MirrorPartitionState.UNKNOWN
           } else MirrorPartitionState.UNKNOWN
@@ -2712,13 +2711,29 @@ class ReplicaManager(val config: KafkaConfig,
           // (they are not from the source).
           Math.min(endOffsetForEpoch.get().offset(), lastMirrorOffset)
         } else 0L
-        log.truncateTo(offsetToTruncate)
         val partition = getPartitionOrException(tp)
-        val mirrorUncleanLeaderElection = metadataCache.config(new ConfigResource(ConfigResource.Type.TOPIC, tp.topic()))
-          .get(TopicConfig.MIRROR_UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG).asInstanceOf[String]
-        val waitForAllReplicas = mirrorUncleanLeaderElection != null && mirrorUncleanLeaderElection.toBoolean
+        // Truncate only if the partition is still aligning, atomically with respect to its state updates.
+        // A stop may abandon the alignment while the source lookup was in flight, and once STOPPED the
+        // partition becomes writable, so a late truncation would remove new local records.
+        val mirrorName = partition.getMirrorName()
+        val truncated = if (mirrorCache.isDefined && mirrorName.isPresent) {
+          val mp = new org.apache.kafka.server.mirror.MirrorPartition(
+            mirrorName.get(), metadataCache.getTopicId(tp.topic()), tp.partition())
+          mirrorCache.get.runIfInState(mp, MirrorPartitionState.LOG_ALIGNMENT, () => log.truncateTo(offsetToTruncate))
+        } else {
+          log.truncateTo(offsetToTruncate)
+          true
+        }
+        if (truncated) {
+          val mirrorUncleanLeaderElection = metadataCache.config(new ConfigResource(ConfigResource.Type.TOPIC, tp.topic()))
+            .get(TopicConfig.MIRROR_UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG).asInstanceOf[String]
+          val waitForAllReplicas = mirrorUncleanLeaderElection != null && mirrorUncleanLeaderElection.toBoolean
 
-        partition.maybeCompleteMirrorConvergence(log, waitForAllReplicas = waitForAllReplicas, onCompleteCallback = Optional.of(callback))
+          // Outside runIfInState, since the callback transitions the partition and updates the cache
+          partition.maybeCompleteMirrorConvergence(log, waitForAllReplicas = waitForAllReplicas, onCompleteCallback = Optional.of(callback))
+        } else {
+          info(s"Skipping mirror alignment truncation for partition $tp. Reason: Partition is no longer in LOG_ALIGNMENT.")
+        }
       })
     })
   }

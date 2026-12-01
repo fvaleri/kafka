@@ -45,7 +45,7 @@ import org.apache.kafka.server.ProcessRole
 import org.apache.kafka.server.authorizer.Authorizer
 import org.apache.kafka.server.common.MetadataVersion
 import org.apache.kafka.server.config.AbstractKafkaConfig.getMap
-import org.apache.kafka.coordinator.mirror.ClusterMirrorConfig
+import org.apache.kafka.coordinator.mirror.ClusterMirrorBrokerConfig
 import org.apache.kafka.server.config.{AbstractKafkaConfig, KRaftConfigs, QuotaConfig, ReplicationConfigs, ServerConfigs, ServerLogConfigs}
 import org.apache.kafka.server.log.remote.storage.RemoteLogManagerConfig
 import org.apache.kafka.server.metrics.MetricConfigs
@@ -205,8 +205,12 @@ class KafkaConfig private(doLog: Boolean, val props: util.Map[_, _])
   private val _shareCoordinatorConfig = new ShareCoordinatorConfig(this)
   def shareCoordinatorConfig: ShareCoordinatorConfig = _shareCoordinatorConfig
 
-  private val _mirrorConfig = new ClusterMirrorConfig(this)
-  def mirrorConfig: ClusterMirrorConfig = _mirrorConfig
+  private val _mirrorBrokerConfig = {
+    val props = new Properties()
+    originals.forEach((k, v) => if (v != null) props.put(k, v))
+    new ClusterMirrorBrokerConfig(props)
+  }
+  def mirrorBrokerConfig: ClusterMirrorBrokerConfig = _mirrorBrokerConfig
 
   private val _quotaConfig = new QuotaConfig(this)
   def quotaConfig: QuotaConfig = _quotaConfig

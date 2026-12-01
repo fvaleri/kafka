@@ -1,0 +1,102 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.server.util;
+
+import org.apache.kafka.common.errors.InvalidRegularExpression;
+
+import com.google.re2j.Pattern;
+import com.google.re2j.PatternSyntaxException;
+
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * Helpers to compile regex patterns and match topics against them.
+ */
+public final class PatternUtils {
+    private PatternUtils() {}
+
+    /**
+     * Compiles a single regex pattern string into a {@link Pattern}.
+     *
+     * @param pattern the regex pattern string
+     * @return a compiled Pattern, or null if the input is null or blank
+     */
+    public static Pattern compilePattern(String pattern) {
+        if (pattern == null) return null;
+        String trimmed = pattern.trim();
+        return trimmed.isEmpty() ? null : Pattern.compile(trimmed);
+    }
+
+    /**
+     * Compiles a list of regex pattern strings into a single {@link Pattern} by joining them with {@code |}.
+     *
+     * @param patterns the list of regex pattern strings
+     * @return a compiled Pattern that matches any of the given patterns, or null if no non-empty patterns
+     */
+    public static Pattern compilePatternList(List<String> patterns) {
+        String combined = patterns.stream()
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.joining("|"));
+        return compilePattern(combined.isEmpty() ? null : "^(" + combined + ")$");
+    }
+
+    /**
+     * Returns the topics matching any of the given patterns.
+     *
+     * @param allTopics     the topics to match.
+     * @param topicPatterns the regex pattern strings.
+     * @return a mutable set with the matching topics.
+     * @throws InvalidRegularExpression if a pattern is not a valid regex.
+     */
+    public static Set<String> matchTopicPatterns(Set<String> allTopics, List<String> topicPatterns) {
+        for (String p : topicPatterns) {
+            String pattern = p.trim();
+            if (!pattern.isEmpty()) {
+                try {
+                    Pattern.compile(pattern);
+                } catch (PatternSyntaxException e) {
+                    throw new InvalidRegularExpression("Invalid pattern: " + pattern);
+                }
+            }
+        }
+
+        Pattern compiled = compilePatternList(topicPatterns);
+        if (compiled == null) {
+            return new HashSet<>();
+        }
+        return allTopics.stream()
+                .filter(t -> compiled.matcher(t).matches())
+                .collect(Collectors.toCollection(HashSet::new));
+    }
+
+    /**
+     * Returns whether a name passes an include and an exclude pattern: it matches the include pattern, or there is
+     * none, and it does not match the exclude pattern, or there is none.
+     *
+     * @param name    the name to check.
+     * @param include the include pattern, or {@code null} to include every name.
+     * @param exclude the exclude pattern, or {@code null} to exclude no name.
+     */
+    public static boolean isIncluded(String name, Pattern include, Pattern exclude) {
+        return (include == null || include.matcher(name).matches())
+                && (exclude == null || !exclude.matcher(name).matches());
+    }
+}

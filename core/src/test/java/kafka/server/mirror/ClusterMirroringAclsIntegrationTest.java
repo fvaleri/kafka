@@ -32,6 +32,7 @@ import org.apache.kafka.common.resource.ResourceType;
 import org.apache.kafka.common.test.KafkaClusterTestKit;
 import org.apache.kafka.common.test.TestKitNodes;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
+import org.apache.kafka.coordinator.mirror.ClusterMirrorBrokerConfig;
 import org.apache.kafka.coordinator.mirror.ClusterMirrorConfig;
 import org.apache.kafka.metadata.authorizer.StandardAuthorizer;
 import org.apache.kafka.server.config.ReplicationConfigs;
@@ -81,8 +82,8 @@ public class ClusterMirroringAclsIntegrationTest {
 
                 dstAdmin.createClusterMirror(mirror, Map.of(
                         ClusterMirrorConfig.BOOTSTRAP_SERVERS_CONFIG, srcBootstrap,
-                        ClusterMirrorConfig.ACLS_INCLUDE_CONFIG, "TOPIC;acl-.*,GROUP;my-group",
-                        ClusterMirrorConfig.ACLS_EXCLUDE_CONFIG, "TOPIC;.*;WRITE;ALLOW,ANY;.*;ANY;ANY;User:bob"
+                        ClusterMirrorConfig.ACLS_INCLUDE_CONFIG, "TOPIC;acl-.*||GROUP;my-group",
+                        ClusterMirrorConfig.ACLS_EXCLUDE_CONFIG, "TOPIC;.*;.*;WRITE;ALLOW||ANY;.*;.*;ANY;ANY;User:bob"
                 ), new CreateClusterMirrorOptions()).all().get(10, TimeUnit.SECONDS);
                 dstAdmin.startMirrorTopics(mirror, List.of(topic), new StartMirrorTopicsOptions())
                         .all().get(10, TimeUnit.SECONDS);
@@ -173,20 +174,20 @@ public class ClusterMirroringAclsIntegrationTest {
                         .setNumBrokerNodes(1)
                         .setNumControllerNodes(1)
                         .build())
-                .setConfigProp(ClusterMirrorConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG, "1")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG,
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG, "1")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG,
                         String.valueOf(METADATA_REFRESH_INTERVAL_MS))
                 .setConfigProp(ServerLogConfigs.AUTO_CREATE_TOPICS_ENABLE_CONFIG, "false")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_STATE_TOPIC_NUM_PARTITIONS_CONFIG, "1")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_STATE_TOPIC_REPLICATION_FACTOR_CONFIG, "1")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_STATE_TOPIC_MIN_ISR_CONFIG, "1")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_STATE_TOPIC_NUM_PARTITIONS_CONFIG, "1")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_STATE_TOPIC_REPLICATION_FACTOR_CONFIG, "1")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_STATE_TOPIC_MIN_ISR_CONFIG, "1")
                 .setConfigProp(ReplicationConfigs.DEFAULT_REPLICATION_FACTOR_CONFIG, "1")
                 .setConfigProp(GroupCoordinatorConfig.OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, "1")
                 .setConfigProp(ServerConfigs.REQUEST_TIMEOUT_MS_CONFIG, "5000")
                 .setConfigProp(ClusterMirrorConfig.SOCKET_TIMEOUT_MS_CONFIG, "5000")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_FAILED_RETRY_MAX_ATTEMPTS_CONFIG, "10")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_FAILED_RETRY_INITIAL_BACKOFF_MS_CONFIG, "100")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_FAILED_RETRY_MAX_BACKOFF_MS_CONFIG, "5000")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_ATTEMPTS_CONFIG, "10")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_INITIAL_BACKOFF_MS_CONFIG, "100")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_BACKOFF_MS_CONFIG, "5000")
                 .setConfigProp(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true")
                 .setConfigProp(ServerConfigs.UNSTABLE_FEATURE_VERSIONS_ENABLE_CONFIG, "true")
                 .setConfigProp(ServerConfigs.AUTHORIZER_CLASS_NAME_CONFIG,

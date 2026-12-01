@@ -23,7 +23,6 @@ import kafka.network.RequestChannel
 import kafka.server.QuotaFactory.QuotaManagers
 import kafka.server.metadata.KRaftMetadataCache
 import kafka.server.mirror.MirrorMetadataManager
-import kafka.server.mirror.MirrorLeaderCache
 import org.apache.kafka.coordinator.mirror.ClusterMirrorCoordinator
 import kafka.server.share.SharePartitionManager
 import kafka.utils.{CoreUtils, Logging, TestUtils}
@@ -194,7 +193,6 @@ class KafkaApisTest extends Logging {
       shareCoordinator = shareCoordinator,
       mirrorCoordinator = mock(classOf[ClusterMirrorCoordinator]),
       mirrorMetadataManager = mock(classOf[MirrorMetadataManager]),
-      mirrorCache = MirrorLeaderCache.empty(metadataCache),
       autoTopicCreationManager = autoTopicCreationManager,
       brokerId = brokerId,
       config = new KafkaConfig(properties),

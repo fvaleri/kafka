@@ -36,7 +36,7 @@ import org.apache.kafka.common.utils.Exit;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.server.util.CommandDefaultOptions;
 import org.apache.kafka.server.util.CommandLineUtils;
-import org.apache.kafka.server.util.MirrorUtils;
+import org.apache.kafka.server.util.PatternUtils;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -215,7 +215,7 @@ public abstract class ClusterMirrorCommand {
             List<PartitionInfo> partitionInfos = collectPartitionInfos(descriptions);
 
             if (!opts.topics().isEmpty()) {
-                Pattern compiled = MirrorUtils.compilePatternList(opts.topics());
+                Pattern compiled = PatternUtils.compilePatternList(opts.topics());
                 if (compiled != null) {
                     partitionInfos.removeIf(info -> !compiled.matcher(info.topic()).matches());
                 }

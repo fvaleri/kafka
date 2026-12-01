@@ -38,6 +38,7 @@ import org.apache.kafka.coordinator.common.runtime.PartitionWriter;
 import org.apache.kafka.coordinator.mirror.metrics.ClusterMirrorCoordinatorMetrics;
 import org.apache.kafka.metadata.MetadataCache;
 import org.apache.kafka.server.mirror.MirrorPartition;
+import org.apache.kafka.server.mirror.MirrorPartitionMetadata;
 import org.apache.kafka.server.record.BrokerCompressionType;
 import org.apache.kafka.server.util.KafkaScheduler;
 import org.apache.kafka.server.util.timer.Timer;
@@ -63,9 +64,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.apache.kafka.common.internals.Topic.MIRROR_STATE_TOPIC_NAME;
 
 /**
- * Persistence layer for the cluster mirror coordinator.
- * Implements the {@link ClusterMirrorCoordinator} lifecycle interface
- * and delegates record persistence to the {@link CoordinatorRuntime}.
+ * Entry point of the mirror coordinator on a broker. Routes partition state reads and writes to the shards owning them
+ * through the {@link CoordinatorRuntime}, merges the shard results, and manages the shards' lifecycle.
  */
 public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator {
     private enum State { INITIAL, STARTING, STARTED, SHUTDOWN }
@@ -73,7 +73,7 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
     private final Logger log;
     private final AtomicReference<State> state = new AtomicReference<>(State.INITIAL);
     private final CountDownLatch latch = new CountDownLatch(1);
-    private final ClusterMirrorConfig mirrorConfig;
+    private final ClusterMirrorBrokerConfig mirrorConfig;
     private final CoordinatorRuntime<ClusterMirrorCoordinatorShard, CoordinatorRecord> runtime;
     private final MetadataManagerBridge mirrorManager;
     private final MetadataCache metadataCache;
@@ -82,7 +82,7 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
 
     public static class Builder {
         private final int nodeId;
-        private final ClusterMirrorConfig config;
+        private final ClusterMirrorBrokerConfig config;
         private PartitionWriter writer;
         private CoordinatorLoader<CoordinatorRecord> loader;
         private Time time;
@@ -93,7 +93,7 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
         private MetadataCache metadataCache;
         private Metrics metrics;
 
-        public Builder(int nodeId, ClusterMirrorConfig config) {
+        public Builder(int nodeId, ClusterMirrorBrokerConfig config) {
             this.nodeId = nodeId;
             this.config = config;
         }
@@ -177,7 +177,7 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
 
     private ClusterMirrorCoordinatorService(
         int nodeId,
-        ClusterMirrorConfig mirrorConfig,
+        ClusterMirrorBrokerConfig mirrorConfig,
         CoordinatorRuntime<ClusterMirrorCoordinatorShard, CoordinatorRecord> runtime,
         MetadataManagerBridge mirrorManager,
         MetadataCache metadataCache,
@@ -445,8 +445,17 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
                                     new WriteMirrorStatesResponseData.PartitionResult();
                             pr.setPartitionIndex(i);
                             if (pwr != null) {
-                                pr.setStateEpoch(pwr.stateEpoch());
                                 pr.setErrorCode(pwr.error().code());
+                                MirrorPartitionMetadata metadata = pwr.metadata();
+                                if (metadata != null) {
+                                    pr.setState(metadata.state().value())
+                                        .setStateEpoch(metadata.stateEpoch())
+                                        .setLastMirrorEpoch(metadata.lastMirror().epoch())
+                                        .setLastMirrorOffset(metadata.lastMirror().offset())
+                                        .setRetryAttempt(metadata.retryAttempt())
+                                        .setPreviousState(metadata.previousState().value())
+                                        .setStateErrorMessage(metadata.errorMessage().orElse(null));
+                                }
                             }
                             partitionResults.add(pr);
                         });

@@ -43,11 +43,11 @@ class MirrorFetcherManager(brokerConfig: KafkaConfig,
                            quotaManager: ReplicationQuotaManager,
                            brokerEpochSupplier: () => Long,
                            metadataCache: MetadataCache,
-                           mirrorCache: Option[MirrorLeaderCache] = None)
+                           mirrorCache: Option[MirrorMetadataCache] = None)
     extends AbstractFetcherManager[MirrorFetcherThread](
       name = "MirrorFetcherManager brokerId=" + brokerConfig.brokerId,
       clientId = "MirrorReplica",
-      numFetchers = brokerConfig.mirrorConfig.numReplicaFetchers) {
+      numFetchers = brokerConfig.mirrorBrokerConfig.numReplicaFetchers) {
   private lazy val mirrorFetcherThreadMap = new mutable.HashMap[MirrorFetcherKey, MirrorFetcherThread]
   private val mirrorOffsetInfoMap = new TrieMap[MirrorLagKey, MirrorOffsetInfo]
 

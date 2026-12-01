@@ -38,6 +38,7 @@ import org.apache.kafka.clients.admin.ListClusterMirrorsOptions;
 import org.apache.kafka.clients.admin.ListConfigResourcesOptions;
 import org.apache.kafka.clients.admin.NewPartitions;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.admin.PauseMirrorTopicsOptions;
 import org.apache.kafka.clients.admin.RecordsToDelete;
 import org.apache.kafka.clients.admin.RecoverMirrorTopicsOptions;
 import org.apache.kafka.clients.admin.StartMirrorTopicsOptions;
@@ -63,6 +64,7 @@ import org.apache.kafka.common.test.KafkaClusterTestKit;
 import org.apache.kafka.common.test.TestKitNodes;
 import org.apache.kafka.coordinator.common.runtime.CoordinatorRecord;
 import org.apache.kafka.coordinator.group.GroupCoordinatorConfig;
+import org.apache.kafka.coordinator.mirror.ClusterMirrorBrokerConfig;
 import org.apache.kafka.coordinator.mirror.ClusterMirrorConfig;
 import org.apache.kafka.coordinator.mirror.MirrorCoordinatorRecordSerde;
 import org.apache.kafka.coordinator.mirror.generated.LastMirrorEpochsKey;
@@ -96,6 +98,7 @@ import static org.apache.kafka.common.internals.Topic.MIRROR_STATE_TOPIC_NAME;
 import static org.apache.kafka.server.mirror.MirrorPartitionMetadata.NON_RETRYABLE_ERROR;
 import static org.apache.kafka.server.mirror.MirrorPartitionState.FAILED;
 import static org.apache.kafka.server.mirror.MirrorPartitionState.MIRRORING;
+import static org.apache.kafka.server.mirror.MirrorPartitionState.PAUSED;
 import static org.apache.kafka.server.mirror.MirrorPartitionState.STOPPED;
 import static org.apache.kafka.server.mirror.MirrorPartitionState.ULE_RECOVERY;
 import static org.apache.kafka.test.TestUtils.DEFAULT_MAX_WAIT_MS;
@@ -803,7 +806,7 @@ public class ClusterMirroringIntegrationTest {
         closeQuietly(dstAdmin);
         closeQuietly(dstCluster);
         dstCluster = buildCluster(2, Map.of(
-                ClusterMirrorConfig.MIRROR_FAILED_RETRY_MAX_ATTEMPTS_CONFIG, String.valueOf(maxRetries)
+                ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_ATTEMPTS_CONFIG, String.valueOf(maxRetries)
         ));
         dstAdmin = Admin.create(Map.of(
                 AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, dstCluster.bootstrapServers()
@@ -842,6 +845,150 @@ public class ClusterMirroringIntegrationTest {
         produceRecords(srcCluster, topic, 20, 20);
         waitForMirrorLagZero(dstAdmin, mirror, topic);
         consumeRecords(dstCluster, topic, 40);
+    }
+
+    @Test
+    void testManualRecoveryAfterStopAndStart() throws Exception {
+        String topic = "manual-recovery-restarted-topic";
+        int maxRetries = 3;
+        String mirror = "my-mirror";
+
+        // Restart dest cluster to set mirror.failed.retry.max.attempts
+        closeQuietly(dstAdmin);
+        closeQuietly(dstCluster);
+        dstCluster = buildCluster(2, Map.of(
+                ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_ATTEMPTS_CONFIG, String.valueOf(maxRetries)
+        ));
+        dstAdmin = Admin.create(Map.of(
+                AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, dstCluster.bootstrapServers()
+        ));
+
+        srcAdmin.createTopics(List.of(
+                new NewTopic(topic, 1, (short) 1)
+        )).all().get(10, TimeUnit.SECONDS);
+        produceRecords(srcCluster, topic, 0, 20);
+
+        dstAdmin.createClusterMirror(mirror, Map.of(
+                ClusterMirrorConfig.BOOTSTRAP_SERVERS_CONFIG, srcBootstrapServer
+        ), new CreateClusterMirrorOptions()).all().get(10, TimeUnit.SECONDS);
+        waitForMirrorLagZero(dstAdmin, mirror, topic);
+
+        // Stop and start again, so the last mirror epoch is set and lower than the leader epoch
+        dstAdmin.stopMirrorTopics(mirror, List.of(topic), new StopMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(dstAdmin, mirror, STOPPED, topic);
+        dstAdmin.startMirrorTopics(mirror, List.of(topic), new StartMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(dstAdmin, mirror, MIRRORING, topic);
+
+        // Shut down source to exhaust retries
+        srcCluster.brokers().values().forEach(KafkaBroker::shutdown);
+        waitForFailedState(dstAdmin, mirror, maxRetries, Optional.empty(), topic);
+
+        srcCluster.brokers().values().forEach(b -> {
+            try {
+                b.startup();
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+
+        // Recovery writes must pass the coordinator leader epoch check
+        dstAdmin.recoverMirrorTopics(mirror, List.of(topic), new RecoverMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(dstAdmin, mirror, MIRRORING, topic);
+    }
+
+    @Test
+    void testStopFromFailedWhileMirroring() throws Exception {
+        String topic = "stop-from-failed-topic";
+        String mirror = "my-mirror";
+
+        srcAdmin.createTopics(List.of(
+                new NewTopic(topic, 3, (short) 1)
+        )).all().get(10, TimeUnit.SECONDS);
+        produceRecords(srcCluster, topic, 0, 20);
+
+        dstAdmin.createClusterMirror(mirror, Map.of(
+                ClusterMirrorConfig.BOOTSTRAP_SERVERS_CONFIG, srcBootstrapServer
+        ), new CreateClusterMirrorOptions()).all().get(10, TimeUnit.SECONDS);
+        waitForMirrorLagZero(dstAdmin, mirror, topic);
+
+        // Shut down source to trigger FAILED state (previousState=MIRRORING)
+        srcCluster.brokers().values().forEach(KafkaBroker::shutdown);
+        waitForMirrorState(dstAdmin, mirror, FAILED, topic);
+
+        // Stop while in FAILED instead of recovering
+        dstAdmin.stopMirrorTopics(mirror, List.of(topic), new StopMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(dstAdmin, mirror, STOPPED, topic);
+    }
+
+    @Test
+    void testStopFromFailedWhilePaused() throws Exception {
+        String topic = "stop-from-failed-paused-topic";
+        String mirror = "my-mirror";
+
+        srcAdmin.createTopics(List.of(
+                new NewTopic(topic, 1, (short) 1)
+        )).all().get(10, TimeUnit.SECONDS);
+        produceRecords(srcCluster, topic, 0, 20);
+
+        dstAdmin.createClusterMirror(mirror, Map.of(
+                ClusterMirrorConfig.BOOTSTRAP_SERVERS_CONFIG, srcBootstrapServer
+        ), new CreateClusterMirrorOptions()).all().get(10, TimeUnit.SECONDS);
+        waitForMirrorLagZero(dstAdmin, mirror, topic);
+
+        dstAdmin.pauseMirrorTopics(mirror, List.of(topic), new PauseMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(dstAdmin, mirror, PAUSED, topic);
+
+        // Delete source topic to trigger FAILED (previousState=PAUSED), with the fetcher already removed
+        srcAdmin.deleteTopics(List.of(topic)).all().get(10, TimeUnit.SECONDS);
+        waitForFailedState(dstAdmin, mirror, NON_RETRYABLE_ERROR,
+                Optional.of("The source topic is deleted"), topic);
+
+        // Stop while in FAILED instead of recovering
+        dstAdmin.stopMirrorTopics(mirror, List.of(topic), new StopMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(dstAdmin, mirror, STOPPED, topic);
+    }
+
+    @Test
+    void testStopAndDeleteWhileAligningWithUnreachableSource() throws Exception {
+        String topic = "stop-while-aligning-topic";
+        String myMirror = "a-to-b";
+        String newMirror = "b-to-a";
+
+        srcAdmin.createTopics(List.of(
+                new NewTopic(topic, 1, (short) 1)
+        )).all().get(10, TimeUnit.SECONDS);
+
+        dstAdmin.createClusterMirror(myMirror, Map.of(
+                ClusterMirrorConfig.BOOTSTRAP_SERVERS_CONFIG, srcBootstrapServer
+        ), new CreateClusterMirrorOptions()).all().get(10, TimeUnit.SECONDS);
+        waitForMirrorLagZero(dstAdmin, myMirror, topic);
+
+        // The reverse mirror fails in LOG_ALIGNMENT due to loop detection (previousState=LOG_ALIGNMENT)
+        srcAdmin.createClusterMirror(newMirror, Map.of(
+                ClusterMirrorConfig.BOOTSTRAP_SERVERS_CONFIG, dstBootstrapServer
+        ), new CreateClusterMirrorOptions()).all().get(10, TimeUnit.SECONDS);
+        waitForFailedState(srcAdmin, newMirror, NON_RETRYABLE_ERROR,
+                Optional.of("Detected mirror loop for mirror"), topic);
+
+        // Make the reverse mirror's source unreachable
+        dstCluster.brokers().values().forEach(KafkaBroker::shutdown);
+
+        // Stop abandons the alignment, so the mirror can be deleted without the source
+        srcAdmin.stopMirrorTopics(newMirror, List.of(topic), new StopMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(srcAdmin, newMirror, STOPPED, topic);
+
+        srcAdmin.deleteClusterMirror(newMirror, new DeleteClusterMirrorOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForCondition(() -> srcAdmin.listClusterMirrors().all().get(10, TimeUnit.SECONDS).stream()
+                        .noneMatch(l -> newMirror.equals(l.mirrorName())),
+                DEFAULT_MAX_WAIT_MS, "Mirror " + newMirror + " was not deleted");
     }
 
     @Test
@@ -1079,13 +1226,13 @@ public class ClusterMirroringIntegrationTest {
         )).all().get(10, TimeUnit.SECONDS);
 
         KafkaClusterTestKit tieredDst = buildCluster(1, Map.of(
-                ClusterMirrorConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG, "1",
-                ClusterMirrorConfig.MIRROR_STATE_TOPIC_REPLICATION_FACTOR_CONFIG, "1",
-                ClusterMirrorConfig.MIRROR_STATE_TOPIC_MIN_ISR_CONFIG, "1",
+                ClusterMirrorBrokerConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG, "1",
+                ClusterMirrorBrokerConfig.MIRROR_STATE_TOPIC_REPLICATION_FACTOR_CONFIG, "1",
+                ClusterMirrorBrokerConfig.MIRROR_STATE_TOPIC_MIN_ISR_CONFIG, "1",
                 GroupCoordinatorConfig.OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, "1",
                 ReplicationConfigs.DEFAULT_REPLICATION_FACTOR_CONFIG, "1",
-                ClusterMirrorConfig.MIRROR_FAILED_RETRY_MAX_ATTEMPTS_CONFIG, "3",
-                ClusterMirrorConfig.MIRROR_FAILED_RETRY_INITIAL_BACKOFF_MS_CONFIG, "1000",
+                ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_ATTEMPTS_CONFIG, "3",
+                ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_INITIAL_BACKOFF_MS_CONFIG, "1000",
                 RemoteLogManagerConfig.REMOTE_LOG_STORAGE_SYSTEM_ENABLE_PROP, "true",
                 RemoteLogManagerConfig.REMOTE_STORAGE_MANAGER_CLASS_NAME_PROP,
                 NoOpRemoteStorageManager.class.getName(),
@@ -1110,6 +1257,37 @@ public class ClusterMirroringIntegrationTest {
                 ))).all().get(10, TimeUnit.SECONDS);
                 waitForFailedState(tieredAdmin, mirror, NON_RETRYABLE_ERROR,
                         Optional.of("tiered storage"), topic);
+
+                // Stopping must work, and the stopped topic must not be failed again by the tiered storage check
+                tieredAdmin.stopMirrorTopics(mirror, List.of(topic), new StopMirrorTopicsOptions())
+                        .all().get(10, TimeUnit.SECONDS);
+                waitForMirrorState(tieredAdmin, mirror, STOPPED, topic);
+
+                // Restarting the broker re-runs the state transitions of all its mirror leader partitions
+                tieredDst.brokers().values().forEach(b -> {
+                    b.shutdown();
+                    try {
+                        b.startup();
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+                waitForMirrorState(tieredAdmin, mirror, STOPPED, topic);
+                long deadline = System.currentTimeMillis() + 3 * METADATA_REFRESH_INTERVAL_MS;
+                while (System.currentTimeMillis() < deadline) {
+                    assertTrue(allPartitionsSatisfy(tieredAdmin, mirror,
+                                    s -> STOPPED.name().equals(s.state()), List.of(topic)),
+                            "Stopped tiered storage partitions must stay STOPPED");
+                    TimeUnit.MILLISECONDS.sleep(1_000);
+                }
+
+                // The stopped topic accepts writes
+                try (KafkaProducer<String, String> producer = new KafkaProducer<>(Map.of(
+                        ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, tieredDst.bootstrapServers(),
+                        ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName(),
+                        ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName()))) {
+                    producer.send(new ProducerRecord<>(topic, "key", "value")).get(30, TimeUnit.SECONDS);
+                }
             }
         } finally {
             closeQuietly(tieredDst);
@@ -1215,20 +1393,20 @@ public class ClusterMirroringIntegrationTest {
                         .setNumBrokerNodes(numBrokers)
                         .setNumControllerNodes(1)
                         .build())
-                .setConfigProp(ClusterMirrorConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG, "2")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG,
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG, "2")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG,
                         String.valueOf(METADATA_REFRESH_INTERVAL_MS))
                 .setConfigProp(ServerLogConfigs.AUTO_CREATE_TOPICS_ENABLE_CONFIG, "false")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_STATE_TOPIC_NUM_PARTITIONS_CONFIG, "3")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_STATE_TOPIC_REPLICATION_FACTOR_CONFIG, "2")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_STATE_TOPIC_MIN_ISR_CONFIG, "1")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_STATE_TOPIC_NUM_PARTITIONS_CONFIG, "3")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_STATE_TOPIC_REPLICATION_FACTOR_CONFIG, "2")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_STATE_TOPIC_MIN_ISR_CONFIG, "1")
                 .setConfigProp(ReplicationConfigs.DEFAULT_REPLICATION_FACTOR_CONFIG, "2")
                 .setConfigProp(GroupCoordinatorConfig.OFFSETS_TOPIC_REPLICATION_FACTOR_CONFIG, "2")
                 .setConfigProp(ServerConfigs.REQUEST_TIMEOUT_MS_CONFIG, "5000")
                 .setConfigProp(ClusterMirrorConfig.SOCKET_TIMEOUT_MS_CONFIG, "5000")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_FAILED_RETRY_MAX_ATTEMPTS_CONFIG, "10")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_FAILED_RETRY_INITIAL_BACKOFF_MS_CONFIG, "100")
-                .setConfigProp(ClusterMirrorConfig.MIRROR_FAILED_RETRY_MAX_BACKOFF_MS_CONFIG, "5000")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_ATTEMPTS_CONFIG, "10")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_INITIAL_BACKOFF_MS_CONFIG, "100")
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_BACKOFF_MS_CONFIG, "5000")
                 .setConfigProp(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true")
                 .setConfigProp(ServerConfigs.UNSTABLE_FEATURE_VERSIONS_ENABLE_CONFIG, "true");
         configOverrides.forEach(builder::setConfigProp);

@@ -209,8 +209,8 @@ class DefaultAutoTopicCreationManager(
       case MIRROR_STATE_TOPIC_NAME =>
         new CreatableTopic()
           .setName(topic)
-          .setNumPartitions(config.mirrorConfig.stateTopicNumPartitions())
-          .setReplicationFactor(config.mirrorConfig.stateTopicReplicationFactor())
+          .setNumPartitions(config.mirrorBrokerConfig.stateTopicNumPartitions())
+          .setReplicationFactor(config.mirrorBrokerConfig.stateTopicReplicationFactor())
           .setConfigs(convertToTopicConfigCollections(mirrorCoordinator.mirrorStateTopicConfigs()))
       case topicName =>
         new CreatableTopic()
