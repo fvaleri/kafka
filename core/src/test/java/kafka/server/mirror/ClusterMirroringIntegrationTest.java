@@ -38,6 +38,7 @@ import org.apache.kafka.clients.admin.ListClusterMirrorsOptions;
 import org.apache.kafka.clients.admin.ListConfigResourcesOptions;
 import org.apache.kafka.clients.admin.NewPartitions;
 import org.apache.kafka.clients.admin.NewTopic;
+import org.apache.kafka.clients.admin.PauseMirrorTopicsOptions;
 import org.apache.kafka.clients.admin.RecordsToDelete;
 import org.apache.kafka.clients.admin.RecoverMirrorTopicsOptions;
 import org.apache.kafka.clients.admin.StartMirrorTopicsOptions;
@@ -97,6 +98,7 @@ import static org.apache.kafka.common.internals.Topic.MIRROR_STATE_TOPIC_NAME;
 import static org.apache.kafka.server.mirror.MirrorPartitionMetadata.NON_RETRYABLE_ERROR;
 import static org.apache.kafka.server.mirror.MirrorPartitionState.FAILED;
 import static org.apache.kafka.server.mirror.MirrorPartitionState.MIRRORING;
+import static org.apache.kafka.server.mirror.MirrorPartitionState.PAUSED;
 import static org.apache.kafka.server.mirror.MirrorPartitionState.STOPPED;
 import static org.apache.kafka.server.mirror.MirrorPartitionState.ULE_RECOVERY;
 import static org.apache.kafka.test.TestUtils.DEFAULT_MAX_WAIT_MS;
@@ -846,6 +848,150 @@ public class ClusterMirroringIntegrationTest {
     }
 
     @Test
+    void testManualRecoveryAfterStopAndStart() throws Exception {
+        String topic = "manual-recovery-restarted-topic";
+        int maxRetries = 3;
+        String mirror = "my-mirror";
+
+        // Restart dest cluster to set mirror.failed.retry.max.attempts
+        closeQuietly(dstAdmin);
+        closeQuietly(dstCluster);
+        dstCluster = buildCluster(2, Map.of(
+                ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_ATTEMPTS_CONFIG, String.valueOf(maxRetries)
+        ));
+        dstAdmin = Admin.create(Map.of(
+                AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, dstCluster.bootstrapServers()
+        ));
+
+        srcAdmin.createTopics(List.of(
+                new NewTopic(topic, 1, (short) 1)
+        )).all().get(10, TimeUnit.SECONDS);
+        produceRecords(srcCluster, topic, 0, 20);
+
+        dstAdmin.createClusterMirror(mirror, Map.of(
+                ClusterMirrorConfig.BOOTSTRAP_SERVERS_CONFIG, srcBootstrapServer
+        ), new CreateClusterMirrorOptions()).all().get(10, TimeUnit.SECONDS);
+        waitForMirrorLagZero(dstAdmin, mirror, topic);
+
+        // Stop and start again, so the last mirror epoch is set and lower than the leader epoch
+        dstAdmin.stopMirrorTopics(mirror, List.of(topic), new StopMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(dstAdmin, mirror, STOPPED, topic);
+        dstAdmin.startMirrorTopics(mirror, List.of(topic), new StartMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(dstAdmin, mirror, MIRRORING, topic);
+
+        // Shut down source to exhaust retries
+        srcCluster.brokers().values().forEach(KafkaBroker::shutdown);
+        waitForFailedState(dstAdmin, mirror, maxRetries, Optional.empty(), topic);
+
+        srcCluster.brokers().values().forEach(b -> {
+            try {
+                b.startup();
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+
+        // Recovery writes must pass the coordinator leader epoch check
+        dstAdmin.recoverMirrorTopics(mirror, List.of(topic), new RecoverMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(dstAdmin, mirror, MIRRORING, topic);
+    }
+
+    @Test
+    void testStopFromFailedWhileMirroring() throws Exception {
+        String topic = "stop-from-failed-topic";
+        String mirror = "my-mirror";
+
+        srcAdmin.createTopics(List.of(
+                new NewTopic(topic, 3, (short) 1)
+        )).all().get(10, TimeUnit.SECONDS);
+        produceRecords(srcCluster, topic, 0, 20);
+
+        dstAdmin.createClusterMirror(mirror, Map.of(
+                ClusterMirrorConfig.BOOTSTRAP_SERVERS_CONFIG, srcBootstrapServer
+        ), new CreateClusterMirrorOptions()).all().get(10, TimeUnit.SECONDS);
+        waitForMirrorLagZero(dstAdmin, mirror, topic);
+
+        // Shut down source to trigger FAILED state (previousState=MIRRORING)
+        srcCluster.brokers().values().forEach(KafkaBroker::shutdown);
+        waitForMirrorState(dstAdmin, mirror, FAILED, topic);
+
+        // Stop while in FAILED instead of recovering
+        dstAdmin.stopMirrorTopics(mirror, List.of(topic), new StopMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(dstAdmin, mirror, STOPPED, topic);
+    }
+
+    @Test
+    void testStopFromFailedWhilePaused() throws Exception {
+        String topic = "stop-from-failed-paused-topic";
+        String mirror = "my-mirror";
+
+        srcAdmin.createTopics(List.of(
+                new NewTopic(topic, 1, (short) 1)
+        )).all().get(10, TimeUnit.SECONDS);
+        produceRecords(srcCluster, topic, 0, 20);
+
+        dstAdmin.createClusterMirror(mirror, Map.of(
+                ClusterMirrorConfig.BOOTSTRAP_SERVERS_CONFIG, srcBootstrapServer
+        ), new CreateClusterMirrorOptions()).all().get(10, TimeUnit.SECONDS);
+        waitForMirrorLagZero(dstAdmin, mirror, topic);
+
+        dstAdmin.pauseMirrorTopics(mirror, List.of(topic), new PauseMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(dstAdmin, mirror, PAUSED, topic);
+
+        // Delete source topic to trigger FAILED (previousState=PAUSED), with the fetcher already removed
+        srcAdmin.deleteTopics(List.of(topic)).all().get(10, TimeUnit.SECONDS);
+        waitForFailedState(dstAdmin, mirror, NON_RETRYABLE_ERROR,
+                Optional.of("The source topic is deleted"), topic);
+
+        // Stop while in FAILED instead of recovering
+        dstAdmin.stopMirrorTopics(mirror, List.of(topic), new StopMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(dstAdmin, mirror, STOPPED, topic);
+    }
+
+    @Test
+    void testStopAndDeleteWhileAligningWithUnreachableSource() throws Exception {
+        String topic = "stop-while-aligning-topic";
+        String myMirror = "a-to-b";
+        String newMirror = "b-to-a";
+
+        srcAdmin.createTopics(List.of(
+                new NewTopic(topic, 1, (short) 1)
+        )).all().get(10, TimeUnit.SECONDS);
+
+        dstAdmin.createClusterMirror(myMirror, Map.of(
+                ClusterMirrorConfig.BOOTSTRAP_SERVERS_CONFIG, srcBootstrapServer
+        ), new CreateClusterMirrorOptions()).all().get(10, TimeUnit.SECONDS);
+        waitForMirrorLagZero(dstAdmin, myMirror, topic);
+
+        // The reverse mirror fails in LOG_ALIGNMENT due to loop detection (previousState=LOG_ALIGNMENT)
+        srcAdmin.createClusterMirror(newMirror, Map.of(
+                ClusterMirrorConfig.BOOTSTRAP_SERVERS_CONFIG, dstBootstrapServer
+        ), new CreateClusterMirrorOptions()).all().get(10, TimeUnit.SECONDS);
+        waitForFailedState(srcAdmin, newMirror, NON_RETRYABLE_ERROR,
+                Optional.of("Detected mirror loop for mirror"), topic);
+
+        // Make the reverse mirror's source unreachable
+        dstCluster.brokers().values().forEach(KafkaBroker::shutdown);
+
+        // Stop abandons the alignment, so the mirror can be deleted without the source
+        srcAdmin.stopMirrorTopics(newMirror, List.of(topic), new StopMirrorTopicsOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForMirrorState(srcAdmin, newMirror, STOPPED, topic);
+
+        srcAdmin.deleteClusterMirror(newMirror, new DeleteClusterMirrorOptions())
+                .all().get(10, TimeUnit.SECONDS);
+        waitForCondition(() -> srcAdmin.listClusterMirrors().all().get(10, TimeUnit.SECONDS).stream()
+                        .noneMatch(l -> newMirror.equals(l.mirrorName())),
+                DEFAULT_MAX_WAIT_MS, "Mirror " + newMirror + " was not deleted");
+    }
+
+    @Test
     void testCreatePartAllowedOnNonMirrorTopic() throws Exception {
         String mirrorTopic = "mirror-topic";
         String nonMirrorTopic = "non-mirror-topic";
@@ -1111,6 +1257,37 @@ public class ClusterMirroringIntegrationTest {
                 ))).all().get(10, TimeUnit.SECONDS);
                 waitForFailedState(tieredAdmin, mirror, NON_RETRYABLE_ERROR,
                         Optional.of("tiered storage"), topic);
+
+                // Stopping must work, and the stopped topic must not be failed again by the tiered storage check
+                tieredAdmin.stopMirrorTopics(mirror, List.of(topic), new StopMirrorTopicsOptions())
+                        .all().get(10, TimeUnit.SECONDS);
+                waitForMirrorState(tieredAdmin, mirror, STOPPED, topic);
+
+                // Restarting the broker re-runs the state transitions of all its mirror leader partitions
+                tieredDst.brokers().values().forEach(b -> {
+                    b.shutdown();
+                    try {
+                        b.startup();
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+                waitForMirrorState(tieredAdmin, mirror, STOPPED, topic);
+                long deadline = System.currentTimeMillis() + 3 * METADATA_REFRESH_INTERVAL_MS;
+                while (System.currentTimeMillis() < deadline) {
+                    assertTrue(allPartitionsSatisfy(tieredAdmin, mirror,
+                                    s -> STOPPED.name().equals(s.state()), List.of(topic)),
+                            "Stopped tiered storage partitions must stay STOPPED");
+                    TimeUnit.MILLISECONDS.sleep(1_000);
+                }
+
+                // The stopped topic accepts writes
+                try (KafkaProducer<String, String> producer = new KafkaProducer<>(Map.of(
+                        ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, tieredDst.bootstrapServers(),
+                        ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName(),
+                        ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName()))) {
+                    producer.send(new ProducerRecord<>(topic, "key", "value")).get(30, TimeUnit.SECONDS);
+                }
             }
         } finally {
             closeQuietly(tieredDst);

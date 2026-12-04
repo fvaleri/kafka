@@ -63,9 +63,10 @@ import java.util.Set;
 /**
  * Coordinator shard owning the state of the mirror partitions mapped to one {@code __mirror_state} partition.
  *
- * <p>Writes are fenced by leader and state epoch, and validated and computed with the mirror partition state machine.
- * Replay updates timeline-backed maps, so reads at the committed offset only see committed state and failed writes
- * roll back. The runtime runs all operations of a shard on a single thread.
+ * <p>Writes are fenced by leader and state epoch, and validated and computed with
+ * {@link MirrorPartitionMetadata#applyStateTransition}. Replay updates timeline-backed maps, so reads at the committed
+ * offset only see committed state and failed writes roll back. The runtime runs all operations of a shard on a single
+ * thread.
  */
 public class ClusterMirrorCoordinatorShard implements CoordinatorShard<CoordinatorRecord> {
     private final Logger log;
@@ -344,8 +345,9 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
                     CoordinatorResult<Integer, CoordinatorRecord> result =
                             writePartitionState(mirrorName, tp, partition.state(),
                                     partition.leaderEpoch(), partition.stateEpoch(),
-                                    partition.errorMessage(),
-                                    partition.nonRetryable(), pendingStates);
+                                    partition.errorMessage(), partition.nonRetryable(),
+                                    // retryAttempt=0 requests an explicit reset (-1 means unset)
+                                    partition.retryAttempt() == 0, pendingStates);
                     records.addAll(result.records());
                     results.put(tp, new PartitionWriteResult(Errors.NONE, result.response()));
                 } catch (FencedLeaderEpochException e) {
@@ -353,6 +355,12 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
                     return;
                 } catch (FencedStateEpochException e) {
                     results.put(tp, new PartitionWriteResult(Errors.FENCED_STATE_EPOCH, -1));
+                    return;
+                } catch (IllegalStateException e) {
+                    // Invalid transition (e.g. a stale retry): reject only this partition, so the rest of the
+                    // batch is still written, and skip its last mirror epoch write
+                    log.warn("Rejecting state write for partition {}: {}", tp, e.getMessage());
+                    results.put(tp, new PartitionWriteResult(Errors.INVALID_CLUSTER_MIRROR_STATE, -1));
                     return;
                 }
             }
@@ -380,7 +388,7 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
      */
     private CoordinatorResult<Integer, CoordinatorRecord> writePartitionState(
             String mirrorName, TopicPartition tp, MirrorPartitionState state, int leaderEpoch,
-            int stateEpoch, String errorMessage, boolean nonRetryable,
+            int stateEpoch, String errorMessage, boolean nonRetryable, boolean resetRetries,
             Map<MirrorPartition, PendingPartitionState> pendingStates
     ) {
         MirrorPartition mp = new MirrorPartition(mirrorName, metadataCache.getTopicId(tp.topic()), tp.partition());
@@ -404,10 +412,9 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
         MirrorPartitionMetadata existing = current.metadata();
         int newLeaderEpoch = leaderEpoch != -1 ? leaderEpoch : current.leaderEpoch();
         int newStateEpoch = current.stateEpoch() + 1;
-        MirrorPartitionMetadata updated = new MirrorPartitionMetadata.Builder(existing)
-                .withStateTransition(state, newStateEpoch, Optional.ofNullable(errorMessage),
-                        nonRetryable, mirrorConfig.failedRetryMaxAttempts())
-                .build();
+        MirrorPartitionMetadata updated = MirrorPartitionMetadata.applyStateTransition(existing, state,
+                newStateEpoch, Optional.ofNullable(errorMessage), nonRetryable, resetRetries,
+                mirrorConfig.failedRetryMaxAttempts());
         pendingStates.put(mp, new PendingPartitionState(updated, newLeaderEpoch, newStateEpoch));
 
         var key = new MirrorPartitionStateKey()
