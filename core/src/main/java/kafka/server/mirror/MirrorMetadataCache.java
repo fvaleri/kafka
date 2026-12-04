@@ -95,9 +95,8 @@ public class MirrorMetadataCache {
             if (existing.stateEpoch() == stateEpoch && current != null) {
                 return current;
             }
-            return new MirrorPartitionMetadata.Builder(existing)
-                    .withStateTransition(state, stateEpoch, Optional.ofNullable(errorMessage), nonRetryable, maxRetryAttempts)
-                    .build();
+            return MirrorPartitionMetadata.applyStateTransition(existing, state, stateEpoch,
+                    Optional.ofNullable(errorMessage), nonRetryable, false, maxRetryAttempts);
         });
         return updated != null && updated.stateEpoch() == stateEpoch && updated.state() == state;
     }
@@ -127,9 +126,33 @@ public class MirrorMetadataCache {
                 return existing;
             }
             return new MirrorPartitionMetadata.Builder(existing)
-                    .withFailedStateReset()
+                    .withErrorMessage(Optional.empty())
+                    .withRetryAttempt((short) 0)
+                    .withPreviousState(MirrorPartitionState.UNKNOWN)
                     .build();
         });
+    }
+
+    /**
+     * Runs an action only if the partition is in the expected state, atomically with respect to its state updates.
+     * The action runs under the partition's map lock, so it must be short and must not access the same partition in
+     * this cache, directly or through callbacks.
+     *
+     * @param mp            the mirror partition.
+     * @param expectedState the state the partition must be in.
+     * @param action        the action to run.
+     * @return {@code true} if the action ran, {@code false} otherwise.
+     */
+    public boolean runIfInState(MirrorPartition mp, MirrorPartitionState expectedState, Runnable action) {
+        boolean[] ran = {false};
+        mirrorPartitions.computeIfPresent(mp, (key, existing) -> {
+            if (existing.state() == expectedState) {
+                action.run();
+                ran[0] = true;
+            }
+            return existing;
+        });
+        return ran[0];
     }
 
     public Set<MirrorPartition> getMirrorPartitions() {

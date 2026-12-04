@@ -98,6 +98,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongConsumer;
@@ -482,21 +483,35 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
                                        TopicPartition tp,
                                        MirrorPartitionState currentState,
                                        MirrorPartitionState desiredState) {
-        if (failIfTieredStorageEnabled(mirrorName, tp)) {
-            return;
-        }
-
         boolean stopRequested = desiredState == MirrorPartitionState.STOPPED;
         boolean pauseRequested = desiredState == MirrorPartitionState.PAUSED;
+
+        // Tiered storage only matters while mirroring is wanted, so stopped topics may enable it.
+        // UNKNOWN cannot transition to FAILED, since there is no state to recover to. Such partitions proceed
+        // to LOG_ALIGNMENT, where handleLogAlignment fails them before touching the log or the source
+        if (!stopRequested && currentState != MirrorPartitionState.UNKNOWN && failIfTieredStorageEnabled(mirrorName, tp)) {
+            return;
+        }
 
         if (currentState == MirrorPartitionState.FAILED) {
             MirrorPartition mp = mirrorPartition(mirrorName, tp);
             MirrorPartitionMetadata mpm = mirrorCache.getPartitionMetadata(mp);
-            transitionTo(mirrorName, Set.of(tp), MirrorPartitionState.FAILED,
-                    mpm.errorMessage().orElse(null), mpm.retryAttempt() == NON_RETRYABLE_ERROR);
+            Optional<MirrorPartitionState> stopTarget = stopRequested
+                    ? MirrorPartitionMetadata.stopTarget(mpm.previousState(), currentState) : Optional.empty();
+            if (stopTarget.isPresent()) {
+                transitionTo(mirrorName, tp, stopTarget.get());
+            } else {
+                // No stop allowed from FAILED with this previous state: keep failing, so that automatic
+                // recovery continues and the stop is applied once the partition reaches a stoppable state
+                transitionTo(mirrorName, Set.of(tp), MirrorPartitionState.FAILED,
+                        mpm.errorMessage().orElse(null), mpm.retryAttempt() == NON_RETRYABLE_ERROR);
+            }
         } else if (stopRequested) {
             if (currentState != MirrorPartitionState.STOPPED) {
-                transitionTo(mirrorName, tp, MirrorPartitionState.STOPPING);
+                // The previous state only matters when in FAILED, which is handled above
+                MirrorPartitionState target = MirrorPartitionMetadata.stopTarget(MirrorPartitionState.UNKNOWN, currentState)
+                        .orElse(MirrorPartitionState.STOPPING);
+                transitionTo(mirrorName, tp, target);
             } else {
                 transitionTo(mirrorName, tp, MirrorPartitionState.STOPPED);
             }
@@ -512,7 +527,8 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
                 || currentState == MirrorPartitionState.STOPPED) {
             transitionTo(mirrorName, tp, MirrorPartitionState.LOG_ALIGNMENT);
         } else {
-            // Re-assert the current state to trigger side effects and keep the state machine progressing
+            // Re-assert the current state, so that a new leader resumes its side effects. Repeats on the same
+            // leader are suppressed in buildStateWrites
             transitionTo(mirrorName, tp, currentState);
         }
     }
@@ -605,6 +621,11 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
         Errors error = Errors.forCode(result.errorCode());
         switch (error) {
             case NONE -> applyAcceptedTransition(mirrorName, tp, mp, state, errorMessage, nonRetryable, result);
+            case INVALID_CLUSTER_MIRROR_STATE -> {
+                // Stale retry that fires after the partition moved on
+                log.warn("Coordinator rejected transition of partition {} to {} as invalid", tp, state);
+                clearPendingTransition(tp, state);
+            }
             case COORDINATOR_LOAD_IN_PROGRESS -> scheduleRetry(tp.toString(),
                     () -> retryStateWrite(mirrorName, tp, state, errorMessage, nonRetryable),
                     RETRY_BACKOFF_MS, "Coordinator loading");
@@ -633,6 +654,14 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     }
 
     /**
+     * Clears the pending transition when its write was not applied, otherwise a later request for the same
+     * state would be skipped as a repeat.
+     */
+    private void clearPendingTransition(TopicPartition tp, MirrorPartitionState state) {
+        pendingStateTransitions.computeIfPresent(tp, (key, pending) -> pending == state ? null : pending);
+    }
+
+    /**
      * Runs the action of the state the partition has just entered. Each state triggers a specific action.
      * Called only once the transition has been accepted by the coordinator and applied to the cache.
      */
@@ -651,6 +680,11 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     }
 
     private void handleLogAlignment(String mirrorName, TopicPartition topicPartition) {
+        // Checked before truncation, which must not run on tiered storage partitions. This also covers partitions
+        // starting from UNKNOWN, which reconcileDesiredState cannot fail directly
+        if (failIfTieredStorageEnabled(mirrorName, topicPartition)) {
+            return;
+        }
         final Consumer<TopicPartition> callback =
                 tp -> transitionTo(mirrorName, tp, MirrorPartitionState.MIRRORING);
         log.info("Scheduling truncation to last known position for partition {}", topicPartition);
@@ -788,10 +822,25 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
             mirrorConfig.failedRetryMaxBackoffMs(),
             CommonClientConfigs.RETRY_BACKOFF_JITTER);
         long delay = backoff.backoff(attempt);
-        MirrorPartitionState targetState = mpm.previousState() == MirrorPartitionState.UNKNOWN
-            ? MirrorPartitionState.LOG_ALIGNMENT : mpm.previousState();
+        if (mpm.previousState() == MirrorPartitionState.UNKNOWN) {
+            // The state machine only allows leaving FAILED to a known previous state
+            log.error("Partition {} has no previous state to recover to, requires manual intervention", tp);
+            return;
+        }
+        MirrorPartitionState targetState = mpm.previousState();
+        int failedStateEpoch = mpm.stateEpoch();
         scheduleRetry(tp.toString(),
-            () -> transitionTo(mirrorName, tp, targetState),
+            () -> {
+                // Scheduled retries are not cancelled, so skip if the partition moved on in the meantime
+                // (e.g. stopped, manually recovered, or failed again with a newer retry scheduled)
+                MirrorPartitionMetadata current = mirrorCache.getPartitionMetadata(mp);
+                if (current.state() != MirrorPartitionState.FAILED || current.stateEpoch() != failedStateEpoch) {
+                    log.debug("Skipping stale retry for partition {}. Reason: Current state is {} at stateEpoch {}.",
+                            tp, current.state(), current.stateEpoch());
+                    return;
+                }
+                transitionTo(mirrorName, tp, targetState);
+            },
             delay, "Retry #" + attempt + " targeting " + targetState);
     }
 
@@ -1306,40 +1355,56 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     public CompletableFuture<Optional<Errors>> validateDeleteClusterMirror(DeleteClusterMirrorRequestData data) {
         Set<String> topics = MirrorMetadataUtils.getMirrorTopics(metadataImage, data.mirrorName(),
                 EnumSet.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.PAUSED, MirrorPartitionState.STOPPED));
+        // Deletion is not a partition transition, so it is checked against an explicit state set
         return validateRequestPreconditions(data.mirrorName(), topics,
-                Set.of(MirrorPartitionState.STOPPED), false, "delete", data::setStateOffset);
+                Set.of(MirrorPartitionState.STOPPED),
+                PartitionStatePrecondition.inStates(Set.of(MirrorPartitionState.STOPPED)),
+                false, "delete", data::setStateOffset);
     }
 
-    /** Checks that each partition is stopped or has no state yet. */
+    /** Checks that each partition can start mirroring. */
     public CompletableFuture<Optional<Errors>> validateStartMirrorTopics(StartMirrorTopicsRequestData data) {
         Set<String> topics = data.topics().stream()
                 .map(StartMirrorTopicsRequestData.TopicMetadata::topicName).collect(Collectors.toSet());
         return validateRequestPreconditions(data.mirrorName(), topics,
-                Set.of(MirrorPartitionState.STOPPED, MirrorPartitionState.UNKNOWN), true, "start", data::setStateOffset);
+                Set.of(MirrorPartitionState.STOPPED, MirrorPartitionState.UNKNOWN),
+                PartitionStatePrecondition.canTransitionTo(MirrorPartitionState.LOG_ALIGNMENT, false),
+                true, "start", data::setStateOffset);
     }
 
-    /** Checks that each partition is mirroring or paused. */
+    /** Checks that each partition can be stopped. */
     public CompletableFuture<Optional<Errors>> validateStopMirrorTopics(StopMirrorTopicsRequestData data) {
         Set<String> topics = data.topics().stream()
                 .map(StopMirrorTopicsRequestData.TopicMetadata::topicName).collect(Collectors.toSet());
+        // Same targets as MirrorPartitionMetadata.stopTarget: STOPPING runs the cleanup, STOPPED abandons
+        // LOG_ALIGNMENT. FAILED partitions are accepted when the state machine allows them to bypass recovery.
+        // Partitions already stopping or stopped pass the STOPPED check, but are rejected by the desired state check.
         return validateRequestPreconditions(data.mirrorName(), topics,
-                Set.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.PAUSED), false, "stop", data::setStateOffset);
+                Set.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.PAUSED),
+                PartitionStatePrecondition.canTransitionTo(MirrorPartitionState.STOPPING, true)
+                        .or(PartitionStatePrecondition.canTransitionTo(MirrorPartitionState.STOPPED, true)),
+                false, "stop", data::setStateOffset);
     }
 
-    /** Checks that each partition is mirroring. */
+    /** Checks that each partition can be paused. */
     public CompletableFuture<Optional<Errors>> validatePauseMirrorTopics(PauseMirrorTopicsRequestData data) {
         Set<String> topics = data.topics().stream()
                 .map(PauseMirrorTopicsRequestData.TopicMetadata::topicName).collect(Collectors.toSet());
         return validateRequestPreconditions(data.mirrorName(), topics,
-                Set.of(MirrorPartitionState.MIRRORING), false, "pause", data::setStateOffset);
+                Set.of(MirrorPartitionState.MIRRORING),
+                PartitionStatePrecondition.canTransitionTo(MirrorPartitionState.PAUSING, false),
+                false, "pause", data::setStateOffset);
     }
 
     /** Checks that each partition is paused. */
     public CompletableFuture<Optional<Errors>> validateResumeMirrorTopics(ResumeMirrorTopicsRequestData data) {
         Set<String> topics = data.topics().stream()
                 .map(ResumeMirrorTopicsRequestData.TopicMetadata::topicName).collect(Collectors.toSet());
+        // The state machine also allows automatic transitions to MIRRORING (e.g. from LOG_ALIGNMENT),
+        // so resume is checked against an explicit state set
         return validateRequestPreconditions(data.mirrorName(), topics,
-                Set.of(MirrorPartitionState.PAUSED), false, "resume", data::setStateOffset);
+                Set.of(MirrorPartitionState.PAUSED), PartitionStatePrecondition.inStates(Set.of(MirrorPartitionState.PAUSED)),
+                false, "resume", data::setStateOffset);
     }
 
     /**
@@ -1351,7 +1416,8 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     private CompletableFuture<Optional<Errors>> validateRequestPreconditions(
             String mirrorName,
             Set<String> topicNames,
-            Set<MirrorPartitionState> validStates,
+            Set<MirrorPartitionState> allowedTopicDesiredStates,
+            PartitionStatePrecondition partitionStateCheck,
             boolean allowMissingTopics,
             String operation,
             LongConsumer stateOffsetSetter) {
@@ -1360,11 +1426,11 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
         Map<String, Set<Integer>> partitions = new HashMap<>();
 
         Optional<Errors> metadataError = checkTopicsAndCollectPartitions(
-                mirrorName, topicNames, validStates, allowMissingTopics, currentImage, partitions);
+                mirrorName, topicNames, allowedTopicDesiredStates, allowMissingTopics, currentImage, partitions);
         CompletableFuture<Optional<Errors>> validation = metadataError.isPresent() || partitions.isEmpty()
                 ? CompletableFuture.completedFuture(metadataError)
                 : coordSender.readStates(mirrorName, partitions)
-                        .thenApply(data -> checkPartitionStates(data, validStates));
+                        .thenApply(data -> checkPartitionStates(data, partitionStateCheck));
         return validation.handle((error, ex) -> {
             if (ex != null) {
                 log.error("Failed to validate {} mirror states", operation, ex);
@@ -1416,10 +1482,10 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
         return Optional.empty();
     }
 
-    /** Checks that the coordinator state of each read partition is one of the valid states. */
+    /** Checks the coordinator state of each read partition against the precondition. */
     private Optional<Errors> checkPartitionStates(
             ReadMirrorStatesResponseData data,
-            Set<MirrorPartitionState> validStates) {
+            PartitionStatePrecondition partitionStateCheck) {
         if (data.errorCode() != Errors.NONE.code()) {
             log.error("Error reading states from coordinator. Error code: {} and message: {}.",
                     data.errorCode(), data.errorMessage());
@@ -1433,9 +1499,11 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
                     return Optional.of(Errors.forCode(partitionResult.errorCode()));
                 }
                 MirrorPartitionState remoteState = MirrorPartitionState.fromValue(partitionResult.state());
-                if (!validStates.contains(remoteState)) {
-                    log.error("Partition {}-{} is in {} state, expected one of {}",
-                            topicResult.topicName(), partitionResult.partitionIndex(), remoteState, validStates);
+                MirrorPartitionState previousState = MirrorPartitionState.fromValue(partitionResult.previousState());
+                if (!partitionStateCheck.test(remoteState, previousState)) {
+                    log.error("Partition {}-{} is in {} state (previousState={}), expected {}",
+                            topicResult.topicName(), partitionResult.partitionIndex(), remoteState, previousState,
+                            partitionStateCheck.description());
                     return Optional.of(Errors.INVALID_CLUSTER_MIRROR_STATE);
                 }
             }
@@ -1551,8 +1619,10 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
                             MirrorPartitionMetadata mpm = mirrorCache.getPartitionMetadata(mp);
                             if (mpm.state() == MirrorPartitionState.FAILED
                                     && mpm.previousState() != MirrorPartitionState.UNKNOWN) {
+                                // Same leader epoch as regular writes, so that the coordinator fencing check stays meaningful
+                                int leaderEpoch = MirrorMetadataUtils.getLeaderEpoch(metadataImage, new TopicPartition(topic, i));
                                 MirrorStateWrite write = new MirrorStateWrite(i, mpm.previousState(),
-                                        mpm.lastMirror().epoch(), mpm.stateEpoch(), null, null, (short) 0, false);
+                                        leaderEpoch, mpm.stateEpoch(), null, null, (short) 0, false);
                                 writes.computeIfAbsent(topic, k -> new HashSet<>()).add(write);
                             }
                         }
@@ -1611,6 +1681,44 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     /** Reschedules the periodic source cluster sync with a new interval. */
     public void scheduleSourceClusterSync(long intervalMs) {
         sourceSyncer.scheduleSourceClusterMetadataSync(intervalMs);
+    }
+
+    /**
+     * Check applied to each partition's current coordinator state when validating admin requests.
+     *
+     * @param description human-readable description of the expected state, used in logs.
+     * @param predicate   tests the partition's current and previous state.
+     */
+    record PartitionStatePrecondition(String description, BiPredicate<MirrorPartitionState, MirrorPartitionState> predicate) {
+        /** Accepts partitions whose current state is one of the given states. */
+        static PartitionStatePrecondition inStates(Set<MirrorPartitionState> states) {
+            return new PartitionStatePrecondition("one of " + states, (current, previous) -> states.contains(current));
+        }
+
+        /**
+         * Accepts partitions that the state machine allows to transition to {@code target}, delegating to
+         * {@link MirrorPartitionMetadata#isValidStateTransition}, so admin validation cannot drift apart from it.
+         *
+         * <p>Self-transitions are rejected, since the request would have no effect. {@code FAILED} partitions are
+         * only accepted when {@code allowFromFailed} is set, mirroring {@code reconcileDesiredState}, where only a
+         * stop request leaves {@code FAILED} directly, while other requests wait for recovery.
+         */
+        static PartitionStatePrecondition canTransitionTo(MirrorPartitionState target, boolean allowFromFailed) {
+            return new PartitionStatePrecondition("a valid transition to " + target, (current, previous) ->
+                    current != target
+                            && (allowFromFailed || current != MirrorPartitionState.FAILED)
+                            && MirrorPartitionMetadata.isValidStateTransition(previous, current, target));
+        }
+
+        /** Accepts partitions that pass either this or the other precondition. */
+        PartitionStatePrecondition or(PartitionStatePrecondition other) {
+            return new PartitionStatePrecondition(description + " or " + other.description,
+                    (current, previous) -> test(current, previous) || other.test(current, previous));
+        }
+
+        boolean test(MirrorPartitionState current, MirrorPartitionState previous) {
+            return predicate.test(current, previous);
+        }
     }
 
     /**
