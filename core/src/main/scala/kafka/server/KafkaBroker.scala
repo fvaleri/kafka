@@ -95,7 +95,7 @@ trait KafkaBroker extends Logging {
   def quotaManagers: QuotaFactory.QuotaManagers
   def replicaManager: ReplicaManager
   def mirrorCoordinator: ClusterMirrorCoordinator
-  def mirrorMetadataManager: MirrorMetadataManager
+  def mirrorManager: MirrorMetadataManager
   def socketServer: SocketServer
   def metadataCache: MetadataCache
   def groupCoordinator: GroupCoordinator

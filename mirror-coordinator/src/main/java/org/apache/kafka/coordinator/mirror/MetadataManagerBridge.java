@@ -50,7 +50,7 @@ public interface MetadataManagerBridge {
 
     // Delegating the read through the runtime ensures that a shard still loading
     // surfaces as {@code COORDINATOR_LOAD_IN_PROGRESS} instead of returning
-    // possibly-incomplete cached state.
+    // possibly-incomplete cached state
     interface CoordinatorReader {
         CompletableFuture<ReadMirrorStatesResponseData> readPartitionStates(
                 String mirrorName,

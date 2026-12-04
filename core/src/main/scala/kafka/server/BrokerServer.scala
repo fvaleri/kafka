@@ -22,7 +22,7 @@ import kafka.coordinator.transaction.TransactionCoordinator
 import kafka.log.LogManager
 import kafka.network.SocketServer
 import kafka.raft.KafkaRaftManager
-import kafka.server.mirror.{MirrorLeaderCache, MirrorMetadataManager}
+import kafka.server.mirror.{MirrorMetadataCache, MirrorMetadataManager}
 import org.apache.kafka.coordinator.mirror.{ClusterMirrorCoordinator, ClusterMirrorCoordinatorService, MirrorCoordinatorRecordSerde}
 import kafka.server.metadata._
 import kafka.server.share.{ShareCoordinatorMetadataCacheHelperImpl, SharePartitionManager}
@@ -129,8 +129,8 @@ class BrokerServer(
   var transactionCoordinator: TransactionCoordinator = _
 
   var mirrorCoordinator: ClusterMirrorCoordinator = _
-  var mirrorCache: MirrorLeaderCache = _
-  var mirrorMetadataManager: MirrorMetadataManager = _
+  var mirrorCache: MirrorMetadataCache = _
+  var mirrorManager: MirrorMetadataManager = _
 
   var shareCoordinator: ShareCoordinator = _
 
@@ -344,14 +344,15 @@ class BrokerServer(
        */
       val defaultActionQueue = new DelayedActionQueue
 
-      mirrorCache = MirrorLeaderCache.empty(metadataCache)
+      mirrorCache = MirrorMetadataCache.empty()
 
-      mirrorMetadataManager = new MirrorMetadataManager(
+      mirrorManager = new MirrorMetadataManager(
         clusterId,
         config,
         clientToControllerChannelManager,
         () => replicaManager,
         mirrorCache,
+        metadataCache,
         metrics,
         time
       )
@@ -374,7 +375,7 @@ class BrokerServer(
         directoryEventHandler = directoryEventHandler,
         defaultActionQueue = defaultActionQueue,
         mirrorCache = Some(mirrorCache),
-        mirrorManager = Some(mirrorMetadataManager)
+        mirrorManager = Some(mirrorManager)
       )
 
       /* start token manager */
@@ -472,8 +473,7 @@ class BrokerServer(
         txnCoordinator = transactionCoordinator,
         shareCoordinator = shareCoordinator,
         mirrorCoordinator = mirrorCoordinator,
-        mirrorMetadataManager = mirrorMetadataManager,
-        mirrorCache = mirrorCache,
+        mirrorMetadataManager = mirrorManager,
         autoTopicCreationManager = autoTopicCreationManager,
         brokerId = config.nodeId,
         config = config,
@@ -543,7 +543,7 @@ class BrokerServer(
         sharedServer.initialBrokerMetadataLoadFaultHandler,
         sharedServer.metadataPublishingFaultHandler,
         mirrorCoordinator,
-        mirrorMetadataManager
+        mirrorManager
       )
       // If the BrokerLifecycleManager's initial catch-up future fails, it means we timed out
       // or are shutting down before we could catch up. Therefore, also fail the firstPublishFuture.
@@ -732,17 +732,17 @@ class BrokerServer(
       tp => replicaManager.getLog(tp).toJava,
       tp => replicaManager.getLogEndOffset(tp).map(Long.box).toJava,
       new MirrorCoordinatorRecordSerde(),
-      config.mirrorConfig.coordinatorLoadBufferSize()
+      config.mirrorBrokerConfig.coordinatorLoadBufferSize()
     )
 
-    new ClusterMirrorCoordinatorService.Builder(config.brokerId, config.mirrorConfig)
+    new ClusterMirrorCoordinatorService.Builder(config.brokerId, config.mirrorBrokerConfig)
       .withTime(time)
       .withTimer(timer)
       .withLoader(loader)
       .withWriter(new CoordinatorPartitionWriter(replicaManager))
       .withCoordinatorRuntimeMetrics(new ClusterMirrorCoordinatorRuntimeMetrics(metrics))
       .withCoordinatorMetrics(new ClusterMirrorCoordinatorMetrics())
-      .withMetadataManager(mirrorMetadataManager)
+      .withMetadataManager(mirrorManager)
       .withMetadataCache(metadataCache)
       .withMetrics(metrics)
       .build()
@@ -839,8 +839,8 @@ class BrokerServer(
       if (shareCoordinator != null)
         CoreUtils.swallow(shareCoordinator.shutdown(), this)
 
-      if (mirrorMetadataManager != null)
-        CoreUtils.swallow(mirrorMetadataManager.close(), this)
+      if (mirrorManager != null)
+        CoreUtils.swallow(mirrorManager.close(), this)
       if (mirrorCache != null)
         mirrorCache.clear()
 

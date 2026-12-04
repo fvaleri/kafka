@@ -26,7 +26,6 @@ import kafka.server.KafkaApis;
 import kafka.server.KafkaConfig;
 import kafka.server.QuotaFactory.QuotaManagers;
 import kafka.server.ReplicaManager;
-import kafka.server.mirror.MirrorLeaderCache;
 import kafka.server.mirror.MirrorMetadataManager;
 import kafka.server.share.SharePartitionManager;
 
@@ -76,7 +75,6 @@ public class KafkaApisBuilder {
     private ShareCoordinator shareCoordinator = null;
     private ClusterMirrorCoordinatorService mirrorCoordinator = null;
     private MirrorMetadataManager mirrorMetadataManager = null;
-    private MirrorLeaderCache mirrorLeaderCache = null;
     private GroupConfigManager groupConfigManager = null;
     private Supplier<Long> brokerEpochSupplier = () -> -1L;
 
@@ -210,11 +208,6 @@ public class KafkaApisBuilder {
         return this;
     }
 
-    public KafkaApisBuilder setMirrorLeaderCache(MirrorLeaderCache mirrorMetadataCache) {
-        this.mirrorLeaderCache = mirrorMetadataCache;
-        return this;
-    }
-
     @SuppressWarnings({"CyclomaticComplexity"})
     public KafkaApis build() {
         if (requestChannel == null) throw new RuntimeException("you must set requestChannel");
@@ -225,7 +218,6 @@ public class KafkaApisBuilder {
         if (shareCoordinator == null) throw new RuntimeException("You must set shareCoordinator");
         if (mirrorCoordinator == null) throw new RuntimeException("You must set topicMirrorLinkCoordinator");
         if (mirrorMetadataManager == null) throw new RuntimeException("You must set mirrorMetadataManager");
-        if (mirrorLeaderCache == null) throw new RuntimeException("You must set mirrorLeaderCache");
         if (autoTopicCreationManager == null) throw new RuntimeException("You must set autoTopicCreationManager");
         if (config == null) config = new KafkaConfig(Map.of());
         if (configRepository == null) throw new RuntimeException("You must set configRepository");
@@ -247,7 +239,6 @@ public class KafkaApisBuilder {
                              shareCoordinator,
                              mirrorCoordinator,
                              mirrorMetadataManager,
-                             mirrorLeaderCache,
                              autoTopicCreationManager,
                              brokerId,
                              config,

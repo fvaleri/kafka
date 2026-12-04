@@ -43,7 +43,7 @@ class MirrorBlockingSender(sourceBroker: BrokerEndPoint,
                            clientId: String,
                            logContext: LogContext) extends BlockingSend {
   private val sourceNode = new Node(sourceBroker.id, sourceBroker.host, sourceBroker.port)
-  private val socketTimeout: Int = mirrorConfig.socketTimeoutMs()
+  private val socketTimeout: Long = mirrorConfig.socketTimeoutMs()
 
   private val networkClient = {
     val channelBuilder = ChannelBuilders.clientChannelBuilder(

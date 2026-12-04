@@ -23,7 +23,7 @@ import kafka.log.LogManager
 import kafka.server.HostedPartition.Online
 import kafka.server.QuotaFactory.QuotaManagers
 import kafka.server.ReplicaManager._
-import kafka.server.mirror.{MirrorFetcherManager, MirrorMetadataManager, MirrorOffsetInfo}
+import kafka.server.mirror.{MirrorFetcherManager, MirrorMetadataCache, MirrorMetadataManager, MirrorOffsetInfo}
 import kafka.server.share.DelayedShareFetch
 import kafka.utils._
 import org.apache.kafka.common.config.{ConfigResource, TopicConfig}
@@ -48,7 +48,6 @@ import org.apache.kafka.common.requests.ProduceResponse.PartitionResponse
 import org.apache.kafka.common.requests._
 import org.apache.kafka.common.utils.{Exit, Time, Utils}
 import org.apache.kafka.common._
-import kafka.server.mirror.MirrorLeaderCache
 import org.apache.kafka.coordinator.transaction.{AddPartitionsToTxnConfig, TransactionLogConfig}
 import org.apache.kafka.image.{LocalReplicaChanges, MetadataImage, TopicsDelta}
 import org.apache.kafka.metadata.LeaderConstants.NO_LEADER
@@ -233,7 +232,7 @@ class ReplicaManager(val config: KafkaConfig,
                      addPartitionsToTxnManager: Option[AddPartitionsToTxnManager] = None,
                      val directoryEventHandler: DirectoryEventHandler = DirectoryEventHandler.NOOP,
                      val defaultActionQueue: ActionQueue = new DelayedActionQueue,
-                     val mirrorCache: Option[MirrorLeaderCache] = None,
+                     val mirrorCache: Option[MirrorMetadataCache] = None,
                      val mirrorManager: Option[MirrorMetadataManager] = None
                      ) extends Logging {
   private val metricsGroup = new KafkaMetricsGroup(this.getClass)
@@ -1825,7 +1824,7 @@ class ReplicaManager(val config: KafkaConfig,
             val entry = mirrorCache.get.getPartitionMetadata(
               new org.apache.kafka.server.mirror.MirrorPartition(
                 mirrorName.get(),
-                mirrorCache.get.getTopicId(partition.topicPartition.topic()),
+                metadataCache.getTopicId(partition.topicPartition.topic()),
                 partition.topicPartition.partition()))
             if (entry != null) entry.state() else MirrorPartitionState.UNKNOWN
           } else MirrorPartitionState.UNKNOWN

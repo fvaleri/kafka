@@ -18,13 +18,13 @@ package kafka.server.mirror
 
 import kafka.cluster.Partition
 import kafka.server._
-import kafka.server.mirror.MirrorMetadataManager.LEADER_EPOCH_BUMP_THRESHOLD
+import kafka.server.mirror.MirrorMetadataUtils.LEADER_EPOCH_BUMP_THRESHOLD
 import org.apache.kafka.common.errors.{MirrorLeaderEpochExceededException, MirrorPartitionStaleMetadataException}
 import org.apache.kafka.common.message.FetchResponseData
 import org.apache.kafka.common.record.Records
 import org.apache.kafka.common.requests.FetchResponse
 import org.apache.kafka.common.{Node, TopicPartition}
-import kafka.server.mirror.MirrorLeaderCache.SourceClusterLeader
+import MirrorMetadataCache.SourceClusterLeader
 import org.apache.kafka.server.mirror.MirrorPartitionState
 import org.apache.kafka.server.common.OffsetAndEpoch
 import org.apache.kafka.server.{LeaderEndPoint, PartitionFetchState}
@@ -46,7 +46,7 @@ class MirrorFetcherThread(name: String,
                           logPrefix: String,
                           mirrorName: String,
                           mirrorFetchBackoffMs: Int,
-                          mirrorCache: Option[MirrorLeaderCache] = None)
+                          mirrorCache: Option[MirrorMetadataCache] = None)
   extends AbstractFetcherThread(name = name,
                                 clientId = name,
                                 leader = leader,
@@ -133,7 +133,7 @@ class MirrorFetcherThread(name: String,
         s"exceeds destination leader epoch $destinationLeaderEpoch for partition $topicPartition")
     } else {
       replicaMgr.mirrorManager.foreach { mmm =>
-        mmm.maybeClearFailedStateAndPersist(mirrorName, topicPartition)
+        mmm.maybeResetRetries(mirrorName, topicPartition)
 
         // Proactively bump destination's epoch if batches are approaching the current epoch.
         // This avoids fencing events from natural leadership changes on source.

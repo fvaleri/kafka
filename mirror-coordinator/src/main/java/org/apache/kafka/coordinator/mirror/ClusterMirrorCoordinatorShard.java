@@ -61,20 +61,15 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * The shard (state machine) for the cluster mirror coordinator.
- * One instance per __mirror_state partition, managed by the CoordinatorRuntime.
+ * Coordinator shard owning the state of the mirror partitions mapped to one {@code __mirror_state} partition.
  *
- * Responsibilities:
- * - Maintains in-memory state of mirror partition transitions (MIRRORING, PAUSED, STOPPED, FAILED)
- * - Persists partition state transitions and last mirror positions to the log
- * - Applies state transitions based on external requests (via record replay)
- * - Tracks leader and state epochs to detect stale write attempts
- *
- * All operations are executed sequentially by the runtime's single-threaded executor.
+ * <p>Writes are fenced by leader and state epoch, and validated and computed with the mirror partition state machine.
+ * Replay updates timeline-backed maps, so reads at the committed offset only see committed state and failed writes
+ * roll back. The runtime runs all operations of a shard on a single thread.
  */
 public class ClusterMirrorCoordinatorShard implements CoordinatorShard<CoordinatorRecord> {
     private final Logger log;
-    private final ClusterMirrorConfig mirrorConfig;
+    private final ClusterMirrorBrokerConfig mirrorConfig;
     private final MetadataManagerBridge mirrorManager;
     private final MetadataCache metadataCache;
     private final TopicPartition topicPartition;
@@ -90,7 +85,7 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
     private final ClusterMirrorCoordinatorMetricsShard metricsShard;
 
     public static class Builder implements CoordinatorShardBuilder<ClusterMirrorCoordinatorShard, CoordinatorRecord> {
-        private final ClusterMirrorConfig config;
+        private final ClusterMirrorBrokerConfig config;
         private final MetadataManagerBridge mirrorManager;
         private final MetadataCache metadataCache;
         private final int numPartitions;
@@ -99,7 +94,7 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
         private SnapshotRegistry snapshotRegistry;
         private CoordinatorMetrics coordinatorMetrics;
 
-        public Builder(ClusterMirrorConfig config, MetadataManagerBridge mirrorManager, MetadataCache metadataCache, int numPartitions) {
+        public Builder(ClusterMirrorBrokerConfig config, MetadataManagerBridge mirrorManager, MetadataCache metadataCache, int numPartitions) {
             this.config = config;
             this.mirrorManager = mirrorManager;
             this.metadataCache = metadataCache;
@@ -163,7 +158,7 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
 
     private ClusterMirrorCoordinatorShard(
         LogContext logContext,
-        ClusterMirrorConfig mirrorConfig,
+        ClusterMirrorBrokerConfig mirrorConfig,
         MetadataManagerBridge mirrorManager,
         MetadataCache metadataCache,
         TopicPartition topicPartition,

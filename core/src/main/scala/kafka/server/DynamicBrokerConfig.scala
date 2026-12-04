@@ -42,7 +42,7 @@ import org.apache.kafka.network.SocketServerConfigs
 import org.apache.kafka.raft.KafkaRaftClient
 import org.apache.kafka.server.{DynamicThreadPool, ProcessRole}
 import org.apache.kafka.server.common.ApiMessageAndVersion
-import org.apache.kafka.coordinator.mirror.ClusterMirrorConfig
+import org.apache.kafka.coordinator.mirror.ClusterMirrorBrokerConfig
 import org.apache.kafka.server.config.{DynamicProducerStateManagerConfig, ServerConfigs, ServerLogConfigs, ServerTopicConfigSynonyms}
 import org.apache.kafka.server.log.remote.storage.RemoteLogManagerConfig
 import org.apache.kafka.server.metrics.{ClientMetricsReceiverPlugin, MetricConfigs}
@@ -1137,34 +1137,34 @@ class DynamicClusterMirrorConfig(server: KafkaBroker) extends BrokerReconfigurab
   }
 
   override def validateReconfiguration(newConfig: KafkaConfig): Unit = {
-    val newFetchers = newConfig.mirrorConfig.numReplicaFetchers
-    val oldFetchers = server.config.mirrorConfig.numReplicaFetchers
+    val newFetchers = newConfig.mirrorBrokerConfig.numReplicaFetchers
+    val oldFetchers = server.config.mirrorBrokerConfig.numReplicaFetchers
     if (newFetchers != oldFetchers) {
-      val errorMsg = s"Dynamic thread count update validation failed for ${ClusterMirrorConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG}=$newFetchers"
+      val errorMsg = s"Dynamic thread count update validation failed for ${ClusterMirrorBrokerConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG}=$newFetchers"
       if (newFetchers < oldFetchers / 2)
         throw new ConfigException(s"$errorMsg, Value should be at least half the current value $oldFetchers")
       if (newFetchers > oldFetchers * 2)
         throw new ConfigException(s"$errorMsg, Value should not be greater than double the current value $oldFetchers")
     }
 
-    val newInterval = newConfig.mirrorConfig.metadataRefreshIntervalMs
+    val newInterval = newConfig.mirrorBrokerConfig.metadataRefreshIntervalMs
     if (newInterval < 0)
-      throw new ConfigException(s"${ClusterMirrorConfig.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG} must be >= 0")
+      throw new ConfigException(s"${ClusterMirrorBrokerConfig.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG} must be >= 0")
   }
 
   override def reconfigure(oldConfig: KafkaConfig, newConfig: KafkaConfig): Unit = {
-    val oldMirrorConfig = oldConfig.mirrorConfig
-    val newMirrorConfig = newConfig.mirrorConfig
+    val oldMirrorConfig = oldConfig.mirrorBrokerConfig
+    val newMirrorConfig = newConfig.mirrorBrokerConfig
 
     if (newMirrorConfig.numReplicaFetchers != oldMirrorConfig.numReplicaFetchers) {
       server.replicaManager.mirrorFetcherManager.resizeThreadPool(newMirrorConfig.numReplicaFetchers)
-      info(s"Updated ${ClusterMirrorConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG} " +
+      info(s"Updated ${ClusterMirrorBrokerConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG} " +
         s"from ${oldMirrorConfig.numReplicaFetchers} to ${newMirrorConfig.numReplicaFetchers}")
     }
 
     if (newMirrorConfig.metadataRefreshIntervalMs != oldMirrorConfig.metadataRefreshIntervalMs) {
-      server.mirrorMetadataManager.scheduleSourceClusterSync(newMirrorConfig.metadataRefreshIntervalMs)
-      info(s"Updated ${ClusterMirrorConfig.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG} " +
+      server.mirrorManager.scheduleSourceClusterSync(newMirrorConfig.metadataRefreshIntervalMs)
+      info(s"Updated ${ClusterMirrorBrokerConfig.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG} " +
         s"from ${oldMirrorConfig.metadataRefreshIntervalMs} to ${newMirrorConfig.metadataRefreshIntervalMs}")
     }
   }
@@ -1172,7 +1172,7 @@ class DynamicClusterMirrorConfig(server: KafkaBroker) extends BrokerReconfigurab
 
 object DynamicClusterMirrorConfig {
   val ReconfigurableConfigs: Set[String] = Set(
-    ClusterMirrorConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG,
-    ClusterMirrorConfig.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG
+    ClusterMirrorBrokerConfig.MIRROR_NUM_REPLICA_FETCHERS_CONFIG,
+    ClusterMirrorBrokerConfig.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG
   )
 }

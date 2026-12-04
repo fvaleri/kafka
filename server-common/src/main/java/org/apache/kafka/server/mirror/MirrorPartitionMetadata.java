@@ -77,6 +77,13 @@ public record MirrorPartitionMetadata(
         Objects.requireNonNull(previousState);
     }
 
+    /**
+     * Returns whether the partition failed with a non-retryable error, which requires manual intervention.
+     */
+    public boolean isNonRetryableFailure() {
+        return state == MirrorPartitionState.FAILED && retryAttempt == NON_RETRYABLE_ERROR;
+    }
+
     public static class Builder {
         private MirrorPartitionState state;
         private int stateEpoch;
