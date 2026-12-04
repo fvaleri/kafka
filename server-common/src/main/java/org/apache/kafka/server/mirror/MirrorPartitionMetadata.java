@@ -22,7 +22,12 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * An immutable snapshot of the mirror metadata of a partition.
+ * An immutable snapshot of the mirror metadata of a partition, which also implements the mirror partition state
+ * machine defined in KIP-1279.
+ *
+ * <p>{@link #isValidStateTransition} defines which transitions are allowed, and {@link #applyStateTransition} computes
+ * the metadata after a transition (error message, retry attempt count, previous state). Both the coordinator, when
+ * writing a transition, and the broker, when validating admin requests, rely on them, so the rules live in one place.
  *
  * @param state          The {@link MirrorPartitionState}.
  * @param stateEpoch     The current state epoch for the partition, which tells when the cached metadata
@@ -172,8 +177,8 @@ public record MirrorPartitionMetadata(
      * @param targetStateEpoch   the state epoch for the transition.
      * @param errorMessage       the error message to record, or empty if none.
      * @param nonRetryable       whether the error is non-retryable.
-     * @param resetRetries       whether to reset the retry attempt count and previous state, ignored when
-     *                           entering {@code FAILED}.
+     * @param resetRetries       whether to reset the retry attempt count and previous state,
+     *                           ignored when entering {@code FAILED}.
      * @param maxRetryAttempts   the upper bound for the retry attempt count.
      * @return the metadata after the transition.
      * @throws IllegalStateException if the transition is invalid.
@@ -249,8 +254,8 @@ public record MirrorPartitionMetadata(
     }
 
     /**
-     * Returns the stop target allowed by the state machine: {@code STOPPING} to run the cleanup sequence, or
-     * {@code STOPPED} directly when there is nothing to clean up (e.g. abandoning {@code LOG_ALIGNMENT}).
+     * Returns the stop target allowed by the state machine: {@code STOPPING} to run the cleanup sequence,
+     * or {@code STOPPED} directly when there is nothing to clean up (e.g. abandoning {@code LOG_ALIGNMENT}).
      *
      * @param previousState the state recorded before entering {@code FAILED}.
      * @param currentState  the current state.

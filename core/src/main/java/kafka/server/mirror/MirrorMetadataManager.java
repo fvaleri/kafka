@@ -451,6 +451,8 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
         });
         partitionsByMirror.forEach((mirrorName, partitions) ->
             coordSender.readStates(mirrorName, partitions).thenAccept(data -> {
+                // A top-level error means the whole request failed and its partitions have no result. Partitions
+                // without a result or with a per-partition error are read again after a backoff
                 if (data.errorCode() != Errors.NONE.code()) {
                     log.warn("Coordinator read failed with top-level error: {}", Errors.forCode(data.errorCode()));
                 }
@@ -546,7 +548,7 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
         Map<String, Set<MirrorStateWrite>> writes =
                 buildStateWrites(mirrorName, topicPartitions, targetState, errorMessage, nonRetryable);
         if (!writes.isEmpty()) {
-            sendStateWrites(mirrorName, writes, targetState, errorMessage, nonRetryable);
+            sendStateWrites(mirrorName, writes);
         }
     }
 
@@ -586,22 +588,22 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
         return writes;
     }
 
-    private void sendStateWrites(String mirrorName, Map<String, Set<MirrorStateWrite>> writes,
-                                 MirrorPartitionState state, String errorMessage, boolean nonRetryable) {
+    private void sendStateWrites(String mirrorName, Map<String, Set<MirrorStateWrite>> writes) {
         coordSender.writeStates(mirrorName, writes).thenAccept(data -> {
-            String reason = data.errorCode() != Errors.NONE.code()
-                    ? "Coordinator write failed with error " + Errors.forCode(data.errorCode()) + ": " + data.errorMessage()
-                    : "Coordinator write returned no result";
+            // A top-level error means the whole request failed (local coordinator exception, remote node unavailable
+            // or failing), and the response has no partition results. Partitions without a result, for this or any
+            // other reason, are handled as COORDINATOR_NOT_AVAILABLE, whatever the top-level error, so that they are
+            // always retried. Per-partition errors come from the shard, and only concern that partition's write.
+            if (data.errorCode() != Errors.NONE.code()) {
+                log.warn("Coordinator write failed with top-level error {}: {}",
+                        Errors.forCode(data.errorCode()), data.errorMessage());
+            }
             writes.forEach((topic, topicWrites) -> topicWrites.forEach(write -> {
                 TopicPartition tp = new TopicPartition(topic, write.partition());
                 var partitionResult = MirrorMetadataUtils.findPartitionResult(data, topic, write.partition());
-                if (partitionResult == null) {
-                    scheduleRetry(tp.toString(),
-                            () -> refreshAndRetryStateWrite(mirrorName, tp, state, errorMessage, nonRetryable, reason),
-                            RETRY_BACKOFF_MS, reason);
-                } else {
-                    handleWriteResult(mirrorName, tp, state, errorMessage, nonRetryable, partitionResult);
-                }
+                Errors error = partitionResult != null
+                        ? Errors.forCode(partitionResult.errorCode()) : Errors.COORDINATOR_NOT_AVAILABLE;
+                handleWriteResult(mirrorName, tp, write, error, partitionResult);
             }));
         });
     }
@@ -610,23 +612,25 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
      * Handles the coordinator result of a partition write: applies accepted transitions to the cache and triggers
      * their side effects, and retries, discards, or fails rejected ones depending on the error.
      */
-    private void handleWriteResult(String mirrorName, TopicPartition tp, MirrorPartitionState state,
-                                   String errorMessage, boolean nonRetryable,
+    private void handleWriteResult(String mirrorName, TopicPartition tp, MirrorStateWrite write, Errors error,
                                    WriteMirrorStatesResponseData.PartitionResult result) {
-        MirrorPartition mp = mirrorPartition(mirrorName, tp);
-        Errors error = Errors.forCode(result.errorCode());
+        MirrorPartitionState state = write.state();
         switch (error) {
-            case NONE -> applyAcceptedTransition(mirrorName, tp, mp, state, result);
+            case NONE -> applyAcceptedTransition(mirrorName, tp, mirrorPartition(mirrorName, tp), state, result);
             case INVALID_CLUSTER_MIRROR_STATE -> {
                 // Stale retry that fires after the partition moved on
                 log.warn("Coordinator rejected transition of partition {} to {} as invalid", tp, state);
                 clearPendingTransition(tp, state);
             }
+            // The cached epochs are still valid while the shard loads, so the write is sent again without a refresh
             case COORDINATOR_LOAD_IN_PROGRESS -> scheduleRetry(tp.toString(),
-                    () -> retryStateWrite(mirrorName, tp, state, errorMessage, nonRetryable),
-                    RETRY_BACKOFF_MS, "Coordinator loading");
-            case FENCED_LEADER_EPOCH, FENCED_STATE_EPOCH ->
-                    refreshAndRetryStateWrite(mirrorName, tp, state, errorMessage, nonRetryable, "Stale epoch");
+                    () -> retryStateWrite(mirrorName, tp, write), RETRY_BACKOFF_MS, "Coordinator loading");
+            // No result: read the current epochs first, after a backoff, since the coordinator may stay unavailable
+            case COORDINATOR_NOT_AVAILABLE -> scheduleRetry(tp.toString(),
+                    () -> refreshAndRetryStateWrite(mirrorName, tp, write, error.name()), RETRY_BACKOFF_MS, error.name());
+            // Stale epochs: read the current epochs and retry right away, before another transition of the partition
+            // (e.g. an automatic FAILED retry) replaces the pending one
+            case FENCED_LEADER_EPOCH, FENCED_STATE_EPOCH -> refreshAndRetryStateWrite(mirrorName, tp, write, error.name());
             default -> {
                 log.error("Coordinator write for partition {} failed with error {}", tp, error);
                 clearPendingTransition(tp, state);
@@ -652,10 +656,6 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
         }
     }
 
-    /**
-     * Clears the pending transition when its write was not applied, otherwise a later request for the same
-     * state would be skipped as a repeat.
-     */
     private void clearPendingTransition(TopicPartition tp, MirrorPartitionState state) {
         pendingStateTransitions.computeIfPresent(tp, (key, pending) -> pending.targetState() == state ? null : pending);
     }
@@ -679,8 +679,8 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     }
 
     private void handleLogAlignment(String mirrorName, TopicPartition topicPartition) {
-        // Checked before truncation, which must not run on tiered storage partitions. This also covers partitions
-        // starting from UNKNOWN, which reconcileDesiredState cannot fail directly
+        // Checked before truncation, which must not run on tiered storage partitions.
+        // This also covers partitions starting from UNKNOWN, which reconcileDesiredState cannot fail directly.
         if (failIfTieredStorageEnabled(mirrorName, topicPartition)) {
             return;
         }
@@ -1175,35 +1175,26 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
         scheduler.scheduleOnce("retry-" + name, callback, delayMs);
     }
 
-    /**
-     * Re-reads partition state from the coordinator to refresh cached epochs, then re-attempts to write via
-     * {@link #retryStateWrite}. This is the common recovery path for write failures caused by stale epochs or
-     * transient coordinator errors.
-     */
-    private void refreshAndRetryStateWrite(String mirrorName, TopicPartition tp, MirrorPartitionState state,
-                                           String errorMessage, boolean nonRetryable, String reason) {
+    private void refreshAndRetryStateWrite(String mirrorName, TopicPartition tp, MirrorStateWrite write, String reason) {
         log.warn("Refreshing and retrying state write for partition {}. Reason: {}", tp, reason);
         refreshPartitionState(mirrorName, tp, mpm -> {
             PendingTransition pending = pendingStateTransitions.get(tp);
             MirrorPartitionState curState = pending != null ? pending.targetState() : null;
-            if (curState != state) {
+            if (curState != write.state()) {
                 log.debug("Skipping transition to {} for partition {}. Reason: Already transitioning to {}.",
-                        state, tp, curState);
+                        write.state(), tp, curState);
                 return;
             }
-            retryStateWrite(mirrorName, tp, state, errorMessage, nonRetryable);
+            retryStateWrite(mirrorName, tp, write);
         });
     }
 
-    /**
-     * Re-reads a partition from its coordinator, which installs the authoritative copy in the cache, then invokes
-     * {@code onRefreshed} with the refreshed cache metadata. Partitions without a usable result (failed request,
-     * unavailable coordinator, or partition error) are read again on a backoff schedule.
-     */
     private void refreshPartitionState(String mirrorName, TopicPartition tp,
                                        Consumer<MirrorPartitionMetadata> onRefreshed) {
         Runnable retry = () -> refreshPartitionState(mirrorName, tp, onRefreshed);
         coordSender.readStates(mirrorName, Map.of(tp.topic(), Set.of(tp.partition()))).thenAccept(data -> {
+            // As for writes, a top-level error leaves the partition without a result, and both that and a
+            // per-partition error mean that the read must be retried
             var partitionResult = MirrorMetadataUtils.findPartitionResult(data, tp.topic(), tp.partition());
             if (partitionResult == null || partitionResult.errorCode() != Errors.NONE.code()) {
                 String reason = data.errorCode() != Errors.NONE.code()
@@ -1217,15 +1208,13 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
         });
     }
 
-    /** Writes the transition again, using the epochs currently in the cache. */
-    private void retryStateWrite(String mirrorName, TopicPartition tp, MirrorPartitionState state,
-                                 String errorMessage, boolean nonRetryable) {
-        MirrorPartition mp = mirrorPartition(mirrorName, tp);
-        var curState = mirrorCache.getPartitionMetadata(mp);
-        int leaderEpoch = MirrorMetadataUtils.getLeaderEpoch(metadataImage, tp);
-        MirrorStateWrite write = new MirrorStateWrite(tp.partition(), state, leaderEpoch, curState.stateEpoch(),
-                null, errorMessage, (short) -1, nonRetryable);
-        sendStateWrites(mirrorName, Map.of(tp.topic(), Set.of(write)), state, errorMessage, nonRetryable);
+    // Only the epochs are updated, so that the retry keeps the intent of the original write (e.g. a retry reset)
+    private void retryStateWrite(String mirrorName, TopicPartition tp, MirrorStateWrite write) {
+        MirrorStateWrite retry = new MirrorStateWrite(write.partition(), write.state(),
+                MirrorMetadataUtils.getLeaderEpoch(metadataImage, tp),
+                mirrorCache.getPartitionMetadata(mirrorPartition(mirrorName, tp)).stateEpoch(),
+                write.lastMirror(), write.errorMessage(), write.retryAttempt(), write.nonRetryable());
+        sendStateWrites(mirrorName, Map.of(tp.topic(), Set.of(retry)));
     }
 
     /** Aborts the transactions left open in the partition log, as part of stopping. */
@@ -1389,9 +1378,6 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     public CompletableFuture<Optional<Errors>> validateStopMirrorTopics(StopMirrorTopicsRequestData data) {
         Set<String> topics = data.topics().stream()
                 .map(StopMirrorTopicsRequestData.TopicMetadata::topicName).collect(Collectors.toSet());
-        // Same targets as MirrorPartitionMetadata.stopTarget: STOPPING runs the cleanup, STOPPED abandons
-        // LOG_ALIGNMENT. FAILED partitions are accepted when the state machine allows them to bypass recovery.
-        // Partitions already stopping or stopped pass the STOPPED check, but are rejected by the desired state check.
         return validateRequestPreconditions(data.mirrorName(), topics,
                 Set.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.PAUSED),
                 PartitionStatePrecondition.canTransitionTo(MirrorPartitionState.STOPPING, true)
@@ -1421,10 +1407,21 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     }
 
     /**
-     * Validates the preconditions of an admin request on the broker before forwarding it to the controller.
-     * The metadata offset the validation is based on is stored in the request through {@code stateOffsetSetter}: the
-     * controller uses it for optimistic locking, rejecting the request if any mirror state changed after the broker's
-     * validation. Routes all coordinator reads through the coordinator API for read-committed semantics.
+     * Validates an admin request on the broker, before it is forwarded to the controller, in two steps:
+     * <ol>
+     *   <li>Each topic must exist (unless {@code allowMissingTopics}) and have a desired state in
+     *       {@code allowedTopicDesiredStates}, according to the metadata image.</li>
+     *   <li>Each partition's current state, read from its coordinator, must pass {@code partitionStateCheck}.</li>
+     * </ol>
+     * The metadata offset of the validation is passed to {@code stateOffsetSetter}, so that the controller can reject
+     * the request if a mirror state changed after that offset (optimistic locking).
+     *
+     * <p>Example: stopping a topic whose desired state is {@code MIRRORING} passes step 1. If a partition is
+     * {@code FAILED} with previous state {@code MIRRORING}, it passes step 2, since the state machine allows
+     * {@code FAILED -> STOPPING}. If it is {@code EPOCH_FENCING} instead, the request fails with
+     * {@code INVALID_CLUSTER_MIRROR_STATE}.
+     *
+     * @return the first error found, or empty if the request can be forwarded.
      */
     private CompletableFuture<Optional<Errors>> validateRequestPreconditions(
             String mirrorName,
