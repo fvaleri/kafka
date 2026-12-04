@@ -38,6 +38,7 @@ import org.apache.kafka.coordinator.common.runtime.PartitionWriter;
 import org.apache.kafka.coordinator.mirror.metrics.ClusterMirrorCoordinatorMetrics;
 import org.apache.kafka.metadata.MetadataCache;
 import org.apache.kafka.server.mirror.MirrorPartition;
+import org.apache.kafka.server.mirror.MirrorPartitionMetadata;
 import org.apache.kafka.server.record.BrokerCompressionType;
 import org.apache.kafka.server.util.KafkaScheduler;
 import org.apache.kafka.server.util.timer.Timer;
@@ -444,8 +445,17 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
                                     new WriteMirrorStatesResponseData.PartitionResult();
                             pr.setPartitionIndex(i);
                             if (pwr != null) {
-                                pr.setStateEpoch(pwr.stateEpoch());
                                 pr.setErrorCode(pwr.error().code());
+                                MirrorPartitionMetadata metadata = pwr.metadata();
+                                if (metadata != null) {
+                                    pr.setState(metadata.state().value())
+                                        .setStateEpoch(metadata.stateEpoch())
+                                        .setLastMirrorEpoch(metadata.lastMirror().epoch())
+                                        .setLastMirrorOffset(metadata.lastMirror().offset())
+                                        .setRetryAttempt(metadata.retryAttempt())
+                                        .setPreviousState(metadata.previousState().value())
+                                        .setStateErrorMessage(metadata.errorMessage().orElse(null));
+                                }
                             }
                             partitionResults.add(pr);
                         });

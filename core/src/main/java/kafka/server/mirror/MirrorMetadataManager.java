@@ -151,9 +151,10 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     private volatile MirrorSourceSyncer sourceSyncer;
     private volatile boolean isInitialized = false;
 
-    private final Map<TopicPartition, MirrorPartitionState> pendingStateTransitions = new ConcurrentHashMap<>();
+    private final Map<TopicPartition, PendingTransition> pendingStateTransitions = new ConcurrentHashMap<>();
     /** Leader epoch bumps waiting for the metadata image to reach their epochs. */
     private final Set<PendingLeaderEpochBump> pendingLeaderEpochBumps = ConcurrentHashMap.newKeySet();
+    private final Set<TopicPartition> pendingRetryResets = ConcurrentHashMap.newKeySet();
 
     public MirrorMetadataManager(
         String clusterId,
@@ -452,29 +453,23 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
             coordSender.readStates(mirrorName, partitions).thenAccept(data -> {
                 if (data.errorCode() != Errors.NONE.code()) {
                     log.warn("Coordinator read failed with top-level error: {}", Errors.forCode(data.errorCode()));
-                    Set<TopicPartition> allPartitions = new HashSet<>();
-                    partitions.forEach((topic, parts) -> parts.forEach(part -> allPartitions.add(new TopicPartition(topic, part))));
-                    scheduleRetry(mirrorName, () -> reconcilePartitions(allPartitions),
-                            RETRY_BACKOFF_MS, "Coordinator read top-level error: " + data.errorMessage());
-                    return;
                 }
                 Set<TopicPartition> partitionsToRetry = new HashSet<>();
-                data.topics().forEach(topic -> topic.partitions().forEach(partitionResult -> {
-                    TopicPartition tp = new TopicPartition(topic.topicName(), partitionResult.partitionIndex());
-                    if (partitionResult.errorCode() != Errors.NONE.code()) {
-                        log.warn("Error reading mirror state for partition {}: {}",
-                                tp, Errors.forCode(partitionResult.errorCode()));
-                        partitionsToRetry.add(tp);
+                partitions.forEach((topic, parts) -> parts.forEach(part -> {
+                    var partitionResult = MirrorMetadataUtils.findPartitionResult(data, topic, part);
+                    if (partitionResult == null || partitionResult.errorCode() != Errors.NONE.code()) {
+                        partitionsToRetry.add(new TopicPartition(topic, part));
                         return;
                     }
-                    TopicImage topicImage = metadataImage.topics().getTopic(tp.topic());
+                    TopicImage topicImage = metadataImage.topics().getTopic(topic);
                     MirrorPartitionState desiredState = topicImage != null
                             ? MirrorPartitionState.fromValue(topicImage.desiredMirrorState()) : MirrorPartitionState.UNKNOWN;
-                    reconcileDesiredState(mirrorName, tp, MirrorPartitionState.fromValue(partitionResult.state()), desiredState);
+                    reconcileDesiredState(mirrorName, new TopicPartition(topic, part),
+                            MirrorPartitionState.fromValue(partitionResult.state()), desiredState);
                 }));
                 if (!partitionsToRetry.isEmpty()) {
                     scheduleRetry(mirrorName, () -> reconcilePartitions(partitionsToRetry),
-                            RETRY_BACKOFF_MS, "Coordinator read returned partition errors for " + partitionsToRetry);
+                            RETRY_BACKOFF_MS, "Coordinator read returned no usable state for " + partitionsToRetry);
                 }
             }));
     }
@@ -565,13 +560,13 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
             MirrorPartitionMetadata entry = mirrorCache.getPartitionMetadata(
                     mirrorPartition(mirrorName, tp));
             MirrorPartitionState currentState = entry != null ? entry.state() : null;
-            MirrorPartitionState pendingState = pendingStateTransitions.get(tp);
-            if (pendingState != MirrorPartitionState.MIRRORING && pendingState == targetState) {
+            PendingTransition pending = pendingStateTransitions.get(tp);
+            if (targetState != MirrorPartitionState.MIRRORING && pending != null && pending.suppresses(targetState, entry)) {
                 log.debug("Skipping state transition for partition {}. Reason: Already transitioning to {}.",
-                        tp, pendingState);
+                        tp, targetState);
                 continue;
             }
-            pendingStateTransitions.put(tp, targetState);
+            pendingStateTransitions.put(tp, new PendingTransition(targetState, entry.stateEpoch()));
 
             if (targetState == MirrorPartitionState.FAILED) {
                 log.info("Transitioning partition {} from {} to {} due to {}{}",
@@ -594,19 +589,20 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     private void sendStateWrites(String mirrorName, Map<String, Set<MirrorStateWrite>> writes,
                                  MirrorPartitionState state, String errorMessage, boolean nonRetryable) {
         coordSender.writeStates(mirrorName, writes).thenAccept(data -> {
-            if (data.errorCode() != Errors.NONE.code()) {
-                String reason = "Coordinator write failed with error " + Errors.forCode(data.errorCode()) + ": " + data.errorMessage();
-                writes.forEach((topic, topicWrites) -> topicWrites.forEach(write -> {
-                    TopicPartition tp = new TopicPartition(topic, write.partition());
+            String reason = data.errorCode() != Errors.NONE.code()
+                    ? "Coordinator write failed with error " + Errors.forCode(data.errorCode()) + ": " + data.errorMessage()
+                    : "Coordinator write returned no result";
+            writes.forEach((topic, topicWrites) -> topicWrites.forEach(write -> {
+                TopicPartition tp = new TopicPartition(topic, write.partition());
+                var partitionResult = MirrorMetadataUtils.findPartitionResult(data, topic, write.partition());
+                if (partitionResult == null) {
                     scheduleRetry(tp.toString(),
                             () -> refreshAndRetryStateWrite(mirrorName, tp, state, errorMessage, nonRetryable, reason),
                             RETRY_BACKOFF_MS, reason);
-                }));
-                return;
-            }
-            data.topics().forEach(topic -> topic.partitions().forEach(partitionResult ->
-                    handleWriteResult(mirrorName, new TopicPartition(topic.topicName(), partitionResult.partitionIndex()),
-                            state, errorMessage, nonRetryable, partitionResult)));
+                } else {
+                    handleWriteResult(mirrorName, tp, state, errorMessage, nonRetryable, partitionResult);
+                }
+            }));
         });
     }
 
@@ -620,7 +616,7 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
         MirrorPartition mp = mirrorPartition(mirrorName, tp);
         Errors error = Errors.forCode(result.errorCode());
         switch (error) {
-            case NONE -> applyAcceptedTransition(mirrorName, tp, mp, state, errorMessage, nonRetryable, result);
+            case NONE -> applyAcceptedTransition(mirrorName, tp, mp, state, result);
             case INVALID_CLUSTER_MIRROR_STATE -> {
                 // Stale retry that fires after the partition moved on
                 log.warn("Coordinator rejected transition of partition {} to {} as invalid", tp, state);
@@ -633,6 +629,7 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
                     refreshAndRetryStateWrite(mirrorName, tp, state, errorMessage, nonRetryable, "Stale epoch");
             default -> {
                 log.error("Coordinator write for partition {} failed with error {}", tp, error);
+                clearPendingTransition(tp, state);
                 if (state != MirrorPartitionState.FAILED) {
                     failPartition(mirrorName, tp, error.message());
                 }
@@ -641,14 +638,16 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     }
 
     /**
-     * Applies a transition accepted by the coordinator to the cache, and runs the action of the new state if it was
-     * applied. A newer read or write may already have superseded it, in which case that one owns the action.
+     * Installs the metadata of a transition accepted by the coordinator in the cache, and runs the action of the new
+     * state if the cache now holds it. A newer read or write may already have superseded it, in which case that one
+     * owns the action.
      */
     private void applyAcceptedTransition(String mirrorName, TopicPartition tp, MirrorPartition mp,
-                                         MirrorPartitionState state, String errorMessage, boolean nonRetryable,
+                                         MirrorPartitionState state,
                                          WriteMirrorStatesResponseData.PartitionResult result) {
-        short maxAttempts = brokerConfig.mirrorBrokerConfig().failedRetryMaxAttempts();
-        if (mirrorCache.updatePartitionState(mp, state, result.stateEpoch(), errorMessage, nonRetryable, maxAttempts)) {
+        mirrorCache.updatePartitionMetadata(mp, MirrorMetadataUtils.toPartitionMetadata(result));
+        MirrorPartitionMetadata cached = mirrorCache.getPartitionMetadata(mp);
+        if (cached.stateEpoch() == result.stateEpoch() && cached.state() == state) {
             runStateAction(mirrorName, tp, state);
         }
     }
@@ -658,7 +657,7 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
      * state would be skipped as a repeat.
      */
     private void clearPendingTransition(TopicPartition tp, MirrorPartitionState state) {
-        pendingStateTransitions.computeIfPresent(tp, (key, pending) -> pending == state ? null : pending);
+        pendingStateTransitions.computeIfPresent(tp, (key, pending) -> pending.targetState() == state ? null : pending);
     }
 
     /**
@@ -789,7 +788,7 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
 
         var latestLocalEpoch = replicaManagerSupplier.get().logManager().getLog(tp, false).get().latestEpoch().orElse(-1);
         writeLmeFuture
-            .thenAccept(result -> mirrorCache.updateLastMirrorEpoch(mp, result.stateEpoch(), lastMirrorEpoch))
+            .thenAccept(result -> mirrorCache.updatePartitionMetadata(mp, MirrorMetadataUtils.toPartitionMetadata(result)))
             .thenCompose(v -> registerEpochBump(Map.of(tp, Math.addExact(latestLocalEpoch, 1))))
             .thenCompose(v -> abortOngoingTransactions(tp))
             .thenCompose(v -> writePidResetRecord(mirrorName, tp))
@@ -859,8 +858,7 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
      * plus tombstones for its locally coordinated partitions.
      */
     private void removeMirrorState(String mirrorName) {
-        mirrorCache.removePartitionMeatadata(mirrorName);
-        mirrorCache.removeSourceClusterLeaders(mirrorName);
+        // Collect the mirror's partitions before removing them from the cache, to clear their pending epoch bumps
         Set<TopicPartition> partitions = new HashSet<>();
         mirrorCache.getMirrorPartitions().forEach(mp -> {
             if (mp.mirrorName().equals(mirrorName)) {
@@ -869,6 +867,8 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
             }
         });
         removePendingEpochBumpPartitions(partitions);
+        mirrorCache.removePartitionMeatadata(mirrorName);
+        mirrorCache.removeSourceClusterLeaders(mirrorName);
 
         coordSender.writeMirrorTombstones(mirrorName)
                 .whenComplete((result, ex) -> {
@@ -1184,7 +1184,8 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
                                            String errorMessage, boolean nonRetryable, String reason) {
         log.warn("Refreshing and retrying state write for partition {}. Reason: {}", tp, reason);
         refreshPartitionState(mirrorName, tp, mpm -> {
-            MirrorPartitionState curState = pendingStateTransitions.get(tp);
+            PendingTransition pending = pendingStateTransitions.get(tp);
+            MirrorPartitionState curState = pending != null ? pending.targetState() : null;
             if (curState != state) {
                 log.debug("Skipping transition to {} for partition {}. Reason: Already transitioning to {}.",
                         state, tp, curState);
@@ -1196,24 +1197,19 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
 
     /**
      * Re-reads a partition from its coordinator, which installs the authoritative copy in the cache, then invokes
-     * {@code onRefreshed} with the refreshed cache metadata. Failed requests and partition errors are read again on a
-     * backoff schedule.
+     * {@code onRefreshed} with the refreshed cache metadata. Partitions without a usable result (failed request,
+     * unavailable coordinator, or partition error) are read again on a backoff schedule.
      */
     private void refreshPartitionState(String mirrorName, TopicPartition tp,
                                        Consumer<MirrorPartitionMetadata> onRefreshed) {
         Runnable retry = () -> refreshPartitionState(mirrorName, tp, onRefreshed);
         coordSender.readStates(mirrorName, Map.of(tp.topic(), Set.of(tp.partition()))).thenAccept(data -> {
-            if (data.errorCode() != Errors.NONE.code()) {
-                scheduleRetry(tp.toString(), retry, RETRY_BACKOFF_MS,
-                        "Refresh read failed with error " + Errors.forCode(data.errorCode()));
-                return;
-            }
             var partitionResult = MirrorMetadataUtils.findPartitionResult(data, tp.topic(), tp.partition());
-            if (partitionResult == null) {
-                return;
-            }
-            if (partitionResult.errorCode() != Errors.NONE.code()) {
-                scheduleRetry(tp.toString(), retry, RETRY_BACKOFF_MS, "Refresh read returned no usable state");
+            if (partitionResult == null || partitionResult.errorCode() != Errors.NONE.code()) {
+                String reason = data.errorCode() != Errors.NONE.code()
+                        ? "Refresh read failed with error " + Errors.forCode(data.errorCode())
+                        : "Refresh read returned no usable state";
+                scheduleRetry(tp.toString(), retry, RETRY_BACKOFF_MS, reason);
                 return;
             }
             MirrorPartition mp = mirrorPartition(mirrorName, tp);
@@ -1328,9 +1324,11 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     }
 
     /**
-     * Clears the failure metadata of a partition in MIRRORING after a successful fetch, then persists the reset
-     * to the coordinator.
+     * Resets the retry metadata of a partition in MIRRORING after a successful fetch. The cache is updated only once the
+     * coordinator accepts the reset. A failed reset is not retried here: the cache still shows the failure metadata, so
+     * the next successful fetch sends it again. At most one reset per partition is in flight.
      */
+    @SuppressWarnings("NPathComplexity")
     public void maybeResetRetries(String mirrorName, TopicPartition tp) {
         MirrorPartition mp = mirrorPartition(mirrorName, tp);
         MirrorPartitionMetadata existing = mirrorCache.getPartitionMetadata(mp);
@@ -1344,11 +1342,26 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
             log.debug("Skipping failed state clearance for partition {}. Reason: Current state is up-to-date.", tp);
             return;
         }
-        mirrorCache.clearFailedState(mp, existing.stateEpoch());
+        if (!pendingRetryResets.add(tp)) {
+            return;
+        }
 
         MirrorStateWrite write = new MirrorStateWrite(tp.partition(), state, MirrorMetadataUtils.getLeaderEpoch(metadataImage, tp),
-                mirrorCache.getPartitionMetadata(mp).stateEpoch(), null, null, (short) 0, false);
-        sendStateWrites(mirrorName, Map.of(tp.topic(), Set.of(write)), state, null, false);
+                existing.stateEpoch(), null, null, (short) 0, false);
+        coordSender.writeStates(mirrorName, Map.of(tp.topic(), Set.of(write)))
+            .thenAccept(data -> {
+                var result = MirrorMetadataUtils.findPartitionResult(data, tp.topic(), tp.partition());
+                Errors error = MirrorMetadataUtils.getWriteError(data, result);
+                if (result != null && error == Errors.NONE) {
+                    applyAcceptedTransition(mirrorName, tp, mp, state, result);
+                } else if (error == Errors.FENCED_LEADER_EPOCH || error == Errors.FENCED_STATE_EPOCH) {
+                    // Refresh the stale cache entry, so that the next reset carries the current epochs
+                    refreshPartitionState(mirrorName, tp, mpm -> { });
+                } else {
+                    log.debug("Retry reset for partition {} was not applied: {}", tp, error);
+                }
+            })
+            .whenComplete((v, ex) -> pendingRetryResets.remove(tp));
     }
 
     /** Checks that every partition of the mirror's topics is stopped. */
@@ -1681,6 +1694,24 @@ public class MirrorMetadataManager implements MetadataManagerBridge, MetadataPub
     /** Reschedules the periodic source cluster sync with a new interval. */
     public void scheduleSourceClusterSync(long intervalMs) {
         sourceSyncer.scheduleSourceClusterMetadataSync(intervalMs);
+    }
+
+    /**
+     * A transition requested through {@link #transitionTo}.
+     *
+     * @param targetState the requested state.
+     * @param stateEpoch  the cached state epoch when the transition was requested.
+     */
+    record PendingTransition(MirrorPartitionState targetState, int stateEpoch) {
+        /**
+         * Whether a request for {@code target} repeats this transition: its write is still in flight (cache
+         * unchanged), or the cache shows the target state (side effects running or done). If the cache moved to
+         * another state through a different write (e.g. manual recovery), this entry is stale.
+         */
+        boolean suppresses(MirrorPartitionState target, MirrorPartitionMetadata current) {
+            return targetState == target
+                    && (current.stateEpoch() == stateEpoch || current.state() == target);
+        }
     }
 
     /**

@@ -311,7 +311,22 @@ public final class MirrorMetadataUtils {
                 MirrorPartitionState.fromValue(result.state()),
                 result.stateEpoch(),
                 new LastMirror(result.lastMirrorOffset(), result.lastMirrorEpoch()),
-                Optional.ofNullable(result.errorMessage()),
+                Optional.ofNullable(result.stateErrorMessage()),
+                result.retryAttempt(),
+                MirrorPartitionState.fromValue(result.previousState()));
+    }
+
+    /**
+     * Builds the partition metadata returned by the coordinator for an accepted write.
+     *
+     * @param result the write result of a partition.
+     */
+    public static MirrorPartitionMetadata toPartitionMetadata(WriteMirrorStatesResponseData.PartitionResult result) {
+        return new MirrorPartitionMetadata(
+                MirrorPartitionState.fromValue(result.state()),
+                result.stateEpoch(),
+                new LastMirror(result.lastMirrorOffset(), result.lastMirrorEpoch()),
+                Optional.ofNullable(result.stateErrorMessage()),
                 result.retryAttempt(),
                 MirrorPartitionState.fromValue(result.previousState()));
     }

@@ -4863,7 +4863,7 @@ class KafkaApis(val requestChannel: RequestChannel,
           .setPartitionIndex(partIdx)
           .setStateValue(stateValue)
           .setRetryAttempt(if (sp != null) sp.retryAttempt() else 0: Short)
-          .setErrorMessage(if (sp != null) sp.errorMessage() else null)
+          .setErrorMessage(if (sp != null) sp.stateErrorMessage() else null)
           .setSourceOffset(if (op != null && isMirroring) op.sourceOffset() else -1L)
           .setDestinationOffset(if (op != null && isMirroring) op.destinationOffset() else -1L)
         val lm = lastMirrorMap.getOrElse(topicName, scala.collection.mutable.Map.empty)

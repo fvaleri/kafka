@@ -35,12 +35,24 @@
         "about": "The results for the partitions.", "fields": [
         { "name": "PartitionIndex", "type": "int32", "versions": "0+", "mapKey": true,
           "about": "The partition index." },
-        { "name": "StateEpoch", "type": "int32", "versions": "0+", "default": "-1",
-          "about": "The new state epoch after the write, or -1 if the write failed." },
         { "name": "ErrorCode", "type": "int16", "versions": "0+",
           "about": "The error code, or 0 if there was no error." },
         { "name": "ErrorMessage", "type": "string", "versions": "0+", "nullableVersions": "0+", "default": "null",
-          "about": "The error message, or null if there was no error." }
+          "about": "The error message, or null if there was no error." },
+        { "name": "State", "type": "int8", "versions": "0+", "default": "-1",
+          "about": "The mirror partition state byte value after the write, or -1 if the write failed." },
+        { "name": "StateEpoch", "type": "int32", "versions": "0+", "default": "-1",
+          "about": "The new state epoch after the write, or -1 if the write failed." },
+        { "name": "LastMirrorEpoch", "type": "int32", "versions": "0+", "default": "-1",
+          "about": "The last mirror epoch after the write, or -1 if not available." },
+        { "name": "LastMirrorOffset", "type": "int64", "versions": "0+", "default": "-1",
+          "about": "The last mirror offset after the write, or -1 if not available." },
+        { "name": "RetryAttempt", "type": "int16", "versions": "0+", "default": 0,
+          "about": "The retry attempt count after the write: 0 if not failed, or -1 if non-retryable." },
+        { "name": "PreviousState", "type": "int8", "versions": "0+", "default": -1,
+          "about": "The mirror partition state before entering FAILED after the write, or UNKNOWN if not recorded." },
+        { "name": "StateErrorMessage", "type": "string", "versions": "0+", "nullableVersions": "0+", "default": "null",
+          "about": "The reason the partition is in FAILED state after the write, or null if it is not failed." }
       ]}
     ]}
   ]

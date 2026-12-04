@@ -16,7 +16,6 @@
  */
 package kafka.server.mirror;
 
-import org.apache.kafka.common.LastMirror;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.server.mirror.MirrorPartition;
@@ -35,8 +34,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Broker-side copy of mirror partition state, plus the source cluster leader of each mirrored partition.
  *
  * <p>The mirror coordinator owns the partition state, but the produce and fetch paths need it synchronously on every
- * request, which a coordinator round trip cannot provide. The copy is filled from coordinator reads and updated on
- * accepted writes. Updates carrying an older state epoch than the cached entry are ignored, so late completions never
+ * request, which a coordinator round trip cannot provide. The copy is filled from coordinator reads and accepted
+ * writes. Updates carrying an older state epoch than the cached entry are ignored, so late completions never
  * overwrite newer state.
  */
 public class MirrorMetadataCache {
@@ -57,8 +56,8 @@ public class MirrorMetadataCache {
     }
 
     /**
-     * Installs partition metadata returned by a coordinator read. Ignored unless its state epoch is newer than the
-     * cached one.
+     * Installs partition metadata returned by the coordinator, from a read or an accepted write. This is the only way
+     * partition state enters the cache. Ignored unless its state epoch is newer than the cached one.
      *
      * @param mp       the mirror partition.
      * @param metadata the metadata returned by the coordinator.
@@ -73,63 +72,6 @@ public class MirrorMetadataCache {
                 return existing;
             }
             return metadata;
-        });
-    }
-
-    /**
-     * Updates the state after a transition accepted by the coordinator, computing the new metadata locally.
-     * Returns true if the transition was applied, false if a newer stateEpoch already superseded it.
-     */
-    public boolean updatePartitionState(
-            MirrorPartition mp, MirrorPartitionState state, int stateEpoch,
-            String errorMessage, boolean nonRetryable, short maxRetryAttempts
-    ) {
-        MirrorPartitionMetadata updated = mirrorPartitions.compute(mp, (key, current) -> {
-            MirrorPartitionMetadata existing = MirrorPartitionMetadata.orEmpty(current);
-            if (existing.stateEpoch() > stateEpoch) {
-                LOG.debug("Skipping stale state update for {}: existing stateEpoch {} > incoming {}",
-                        mp, existing.stateEpoch(), stateEpoch);
-                return current;
-            }
-            // A read may already have installed this transition; do not increment retries twice
-            if (existing.stateEpoch() == stateEpoch && current != null) {
-                return current;
-            }
-            return MirrorPartitionMetadata.applyStateTransition(existing, state, stateEpoch,
-                    Optional.ofNullable(errorMessage), nonRetryable, false, maxRetryAttempts);
-        });
-        return updated != null && updated.stateEpoch() == stateEpoch && updated.state() == state;
-    }
-
-    /**
-     * Advances the cached last mirror epoch after the coordinator confirms persistence.
-     * Each LME write bumps the coordinator stateEpoch, so a higher stateEpoch always
-     * carries a newer position and stale completions are rejected.
-     */
-    public void updateLastMirrorEpoch(MirrorPartition mp, int stateEpoch, LastMirror position) {
-        mirrorPartitions.computeIfPresent(mp, (key, existing) -> {
-            if (existing.stateEpoch() > stateEpoch) {
-                LOG.debug("Skipping stale LastMirrorEpoch update for {}: existing stateEpoch {} > incoming {}",
-                        mp, existing.stateEpoch(), stateEpoch);
-                return existing;
-            }
-            return new MirrorPartitionMetadata.Builder(existing)
-                    .withLastMirror(position)
-                    .withStateEpoch(stateEpoch)
-                    .build();
-        });
-    }
-
-    public void clearFailedState(MirrorPartition mp, int stateEpoch) {
-        mirrorPartitions.computeIfPresent(mp, (key, existing) -> {
-            if (existing.stateEpoch() != stateEpoch || existing.state() != MirrorPartitionState.MIRRORING) {
-                return existing;
-            }
-            return new MirrorPartitionMetadata.Builder(existing)
-                    .withErrorMessage(Optional.empty())
-                    .withRetryAttempt((short) 0)
-                    .withPreviousState(MirrorPartitionState.UNKNOWN)
-                    .build();
         });
     }
 

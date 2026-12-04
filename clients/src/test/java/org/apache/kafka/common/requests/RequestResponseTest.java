@@ -1335,7 +1335,8 @@ public class RequestResponseTest {
                 .setState((byte) 0)
                 .setPartitionIndex(0)
                 .setLastMirrorEpoch(0)
-                .setLastMirrorOffset(0));
+                .setLastMirrorOffset(0)
+                .setStateErrorMessage("error"));
         ReadMirrorStatesResponseData.TopicResultCollection topics = new ReadMirrorStatesResponseData.TopicResultCollection();
         topics.add(new ReadMirrorStatesResponseData.TopicResult()
                 .setTopicName("topic")
@@ -1364,7 +1365,13 @@ public class RequestResponseTest {
 
     public WriteMirrorStatesResponse createWriteMirrorStatesResponse() {
         WriteMirrorStatesResponseData.PartitionResultCollection partitions = new WriteMirrorStatesResponseData.PartitionResultCollection();
-        partitions.add(new WriteMirrorStatesResponseData.PartitionResult().setPartitionIndex(0));
+        partitions.add(new WriteMirrorStatesResponseData.PartitionResult()
+                .setPartitionIndex(0)
+                .setState((byte) 0)
+                .setStateEpoch(1)
+                .setLastMirrorEpoch(0)
+                .setLastMirrorOffset(0)
+                .setStateErrorMessage("error"));
         WriteMirrorStatesResponseData.TopicResultCollection topics = new WriteMirrorStatesResponseData.TopicResultCollection();
         topics.add(new WriteMirrorStatesResponseData.TopicResult()
                 .setTopicName("topic")
