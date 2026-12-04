@@ -35,6 +35,10 @@
         "about": "The per-partition mirror state results.", "fields": [
         { "name": "PartitionIndex", "type": "int32", "versions": "0+", "mapKey": true,
           "about": "The partition index." },
+        { "name": "ErrorCode", "type": "int16", "versions": "0+",
+          "about": "The per-partition error code (e.g. NOT_COORDINATOR), or 0 if there was no error." },
+        { "name": "ErrorMessage", "type": "string", "versions": "0+", "nullableVersions": "0+", "default": "null",
+          "about": "The per-partition error message, or null if there was no error." },
         { "name": "State", "type": "int8", "versions": "0+",
           "about": "The mirror partition state byte value." },
         { "name": "LeaderEpoch", "type": "int32", "versions": "0+", "default": "-1",
@@ -45,14 +49,12 @@
           "about": "The last mirror epoch, or -1 if not available." },
         { "name": "LastMirrorOffset", "type": "int64", "versions": "0+", "default": "-1",
           "about": "The last mirror offset, or -1 if not available." },
-        { "name": "ErrorCode", "type": "int16", "versions": "0+",
-          "about": "The per-partition error code (e.g. NOT_COORDINATOR), or 0 if there was no error." },
-        { "name": "ErrorMessage", "type": "string", "versions": "0+", "nullableVersions": "0+", "default": "null",
-          "about": "The per-partition error message, or null if there was no error." },
         { "name": "RetryAttempt", "type": "int16", "versions": "0+", "default": 0,
           "about": "The retry attempt count in FAILED state, 0 if not failed, or -1 if non-retryable." },
         { "name": "PreviousState", "type": "int8", "versions": "0+", "default": -1,
-          "about": "The mirror partition state before entering FAILED, or UNKNOWN if not recorded." }
+          "about": "The mirror partition state before entering FAILED, or UNKNOWN if not recorded." },
+        { "name": "StateErrorMessage", "type": "string", "versions": "0+", "nullableVersions": "0+", "default": "null",
+          "about": "The reason the partition is in FAILED state, or null if it is not failed." }
       ]}
     ]}
   ]

@@ -63,10 +63,10 @@ import java.util.Set;
 /**
  * Coordinator shard owning the state of the mirror partitions mapped to one {@code __mirror_state} partition.
  *
- * <p>Writes are fenced by leader and state epoch, and validated and computed with
- * {@link MirrorPartitionMetadata#applyStateTransition}. Replay updates timeline-backed maps, so reads at the committed
- * offset only see committed state and failed writes roll back. The runtime runs all operations of a shard on a single
- * thread.
+ * <p>Writes are fenced by leader and state epoch, validated and computed with
+ * {@link MirrorPartitionMetadata#applyStateTransition}, and return the resulting metadata, which replay of the written
+ * records produces. Replay updates timeline-backed maps, so reads at the committed offset only see committed state and
+ * failed writes roll back. The runtime runs all operations of a shard on a single thread.
  */
 public class ClusterMirrorCoordinatorShard implements CoordinatorShard<CoordinatorRecord> {
     private final Logger log;
@@ -305,7 +305,7 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
                         .setLastMirrorEpoch(mpm.lastMirror().epoch())
                         .setLastMirrorOffset(mpm.lastMirror().offset())
                         .setRetryAttempt(mpm.retryAttempt())
-                        .setErrorMessage(mpm.errorMessage().orElse(null));
+                        .setStateErrorMessage(mpm.errorMessage().orElse(null));
                 partitionResults.add(pr);
             });
             topicResults.add(new ReadMirrorStatesResponseData.TopicResult()
@@ -342,7 +342,7 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
             TopicPartition tp = new TopicPartition(topic, partition.partition());
             if (partition.state() != null && partition.state() != MirrorPartitionState.UNKNOWN) {
                 try {
-                    CoordinatorResult<Integer, CoordinatorRecord> result =
+                    CoordinatorResult<MirrorPartitionMetadata, CoordinatorRecord> result =
                             writePartitionState(mirrorName, tp, partition.state(),
                                     partition.leaderEpoch(), partition.stateEpoch(),
                                     partition.errorMessage(), partition.nonRetryable(),
@@ -351,31 +351,31 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
                     records.addAll(result.records());
                     results.put(tp, new PartitionWriteResult(Errors.NONE, result.response()));
                 } catch (FencedLeaderEpochException e) {
-                    results.put(tp, new PartitionWriteResult(Errors.FENCED_LEADER_EPOCH, -1));
+                    results.put(tp, new PartitionWriteResult(Errors.FENCED_LEADER_EPOCH, null));
                     return;
                 } catch (FencedStateEpochException e) {
-                    results.put(tp, new PartitionWriteResult(Errors.FENCED_STATE_EPOCH, -1));
+                    results.put(tp, new PartitionWriteResult(Errors.FENCED_STATE_EPOCH, null));
                     return;
                 } catch (IllegalStateException e) {
                     // Invalid transition (e.g. a stale retry): reject only this partition, so the rest of the
                     // batch is still written, and skip its last mirror epoch write
                     log.warn("Rejecting state write for partition {}: {}", tp, e.getMessage());
-                    results.put(tp, new PartitionWriteResult(Errors.INVALID_CLUSTER_MIRROR_STATE, -1));
+                    results.put(tp, new PartitionWriteResult(Errors.INVALID_CLUSTER_MIRROR_STATE, null));
                     return;
                 }
             }
             LastMirror lm = partition.lastMirror();
             if (lm != null && (lm.epoch() != -1 || lm.offset() != -1)) {
                 try {
-                    CoordinatorResult<Integer, CoordinatorRecord> lmeResult =
+                    CoordinatorResult<MirrorPartitionMetadata, CoordinatorRecord> lmeResult =
                             writeLastMirrorEpoch(mirrorName, tp, lm,
                                     partition.leaderEpoch(), partition.stateEpoch(), pendingStates);
                     records.addAll(lmeResult.records());
                     results.put(tp, new PartitionWriteResult(Errors.NONE, lmeResult.response()));
                 } catch (FencedLeaderEpochException e) {
-                    results.put(tp, new PartitionWriteResult(Errors.FENCED_LEADER_EPOCH, -1));
+                    results.put(tp, new PartitionWriteResult(Errors.FENCED_LEADER_EPOCH, null));
                 } catch (FencedStateEpochException e) {
-                    results.put(tp, new PartitionWriteResult(Errors.FENCED_STATE_EPOCH, -1));
+                    results.put(tp, new PartitionWriteResult(Errors.FENCED_STATE_EPOCH, null));
                 }
             }
         }));
@@ -385,8 +385,9 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
     /**
      * Writes validate against the latest replayed state.
      * Timeline mutations belong in replay.
+     * Returns the resulting metadata, which replay of the written record will produce.
      */
-    private CoordinatorResult<Integer, CoordinatorRecord> writePartitionState(
+    private CoordinatorResult<MirrorPartitionMetadata, CoordinatorRecord> writePartitionState(
             String mirrorName, TopicPartition tp, MirrorPartitionState state, int leaderEpoch,
             int stateEpoch, String errorMessage, boolean nonRetryable, boolean resetRetries,
             Map<MirrorPartition, PendingPartitionState> pendingStates
@@ -431,14 +432,15 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
         CoordinatorRecord record = CoordinatorRecord.record(key,
                 new ApiMessageAndVersion(val, MirrorPartitionStateValue.HIGHEST_SUPPORTED_VERSION));
         log.debug("Writing partitionState record to partition {} with content: {}", tp, record);
-        return new CoordinatorResult<>(List.of(record), newStateEpoch);
+        return new CoordinatorResult<>(List.of(record), updated);
     }
 
     /**
      * Validates leader epoch, bumps state epoch, and writes a last mirror epoch record.
      * Mirrors the fencing logic in {@link #writePartitionState}.
+     * Returns the resulting metadata, which replay of the written record will produce.
      */
-    private CoordinatorResult<Integer, CoordinatorRecord> writeLastMirrorEpoch(
+    private CoordinatorResult<MirrorPartitionMetadata, CoordinatorRecord> writeLastMirrorEpoch(
             String mirrorName, TopicPartition tp, LastMirror lastMirror,
             int leaderEpoch, int stateEpoch, Map<MirrorPartition,
             PendingPartitionState> pendingStates
@@ -464,7 +466,11 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
         }
         int newLeaderEpoch = leaderEpoch != -1 ? leaderEpoch : current.leaderEpoch();
         int newStateEpoch = current.stateEpoch() + 1;
-        pendingStates.put(mp, new PendingPartitionState(current.metadata(), newLeaderEpoch, newStateEpoch));
+        MirrorPartitionMetadata updated = new MirrorPartitionMetadata.Builder(current.metadata())
+                .withLastMirror(lastMirror)
+                .withStateEpoch(newStateEpoch)
+                .build();
+        pendingStates.put(mp, new PendingPartitionState(updated, newLeaderEpoch, newStateEpoch));
 
         var key = new LastMirrorEpochsKey()
                 .setMirrorName(mp.mirrorName())
@@ -477,7 +483,7 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
                 .setStateEpoch(newStateEpoch);
         CoordinatorRecord record = CoordinatorRecord.record(key,
                 new ApiMessageAndVersion(val, LastMirrorEpochsValue.HIGHEST_SUPPORTED_VERSION));
-        return new CoordinatorResult<>(List.of(record), newStateEpoch);
+        return new CoordinatorResult<>(List.of(record), updated);
     }
 
     /**
@@ -514,5 +520,11 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
     }
 
     private record PendingPartitionState(MirrorPartitionMetadata metadata, int leaderEpoch, int stateEpoch) { }
-    public record PartitionWriteResult(Errors error, int stateEpoch) { }
+    /**
+     * The result of a partition write.
+     *
+     * @param error    the write error, or {@link Errors#NONE}.
+     * @param metadata the partition metadata after the write, or {@code null} if the write failed.
+     */
+    public record PartitionWriteResult(Errors error, MirrorPartitionMetadata metadata) { }
 }
