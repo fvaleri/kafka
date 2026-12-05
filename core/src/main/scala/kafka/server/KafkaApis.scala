@@ -4534,7 +4534,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     // onMetadataUpdate, preventing the race where automatic retries fail due to
     // exhausted retryAttempt.
     val topics = data.topics().asScala.map(_.topicName()).toSet.asJava
-    mirrorMetadataManager.writeRecoveryRecords(mirrorName, topics).handle[Unit] { (v, ex) =>
+    mirrorMetadataManager.recoverFailedPartitions(mirrorName, topics).handle[Unit] { (v, ex) =>
       if (ex != null) {
         logger.warn("Failed to write recovery records for mirror {}: {}", mirrorName, ex.getMessage)
         requestHelper.sendMaybeThrottle(request, new RecoverMirrorTopicsResponse(
@@ -4692,7 +4692,7 @@ class KafkaApis(val requestChannel: RequestChannel,
 
     // Phase 3: Fan out async RPCs to coordinator and leader nodes
     // LME is computed only from authorized mirrors whose sourceClusterId matches the requester.
-    // Used by MirrorSourceSyncer.sendLastMirrorEpochLookup during failback truncation.
+    // Used by MirrorMetadataManager.fetchLastMirrorEpochs during failback truncation.
     // Callers wanting all LMEs should describe all mirrors (mirrorNames=null).
     val lmeMatchingNames: Set[String] = if (requestClusterId != null && includeMirrorState) {
       authorizedMirrors.filter(m =>
@@ -4728,7 +4728,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     // Fan out ReadMirrorStates to coordinator nodes
     if (includeMirrorState) {
       authorizedMirrors.foreach { info =>
-        mirrorMetadataManager.readStateFromRemoteCoordinator(info.name, info.partitions).thenAccept(response => {
+        mirrorMetadataManager.readStatesFromRemoteCoordinators(info.name, info.partitions).thenAccept(response => {
           stateResults.put(info.name, response.data())
           maybeComplete()
         })
@@ -4750,7 +4750,7 @@ class KafkaApis(val requestChannel: RequestChannel,
       mirrorName: String,
       topics: java.lang.Iterable[DescribeClusterMirrorsRequestData.TopicMetadata]
   ): util.Map[String, util.Set[Integer]] = {
-    val allPartitions = mirrorMetadataManager.getTopicPartitionsMapping(mirrorName)
+    val allPartitions = mirrorMetadataManager.getMirrorTopicPartitions(mirrorName)
     if (topics == null) {
       return allPartitions
     }

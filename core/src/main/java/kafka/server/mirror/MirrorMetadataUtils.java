@@ -27,13 +27,18 @@ import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.message.ReadMirrorStatesResponseData;
 import org.apache.kafka.common.message.WriteMirrorStatesResponseData;
 import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.common.utils.Utils;
 import org.apache.kafka.coordinator.mirror.ClusterMirrorConfig;
 import org.apache.kafka.image.MetadataImage;
 import org.apache.kafka.image.TopicImage;
 import org.apache.kafka.metadata.MetadataCache;
+import org.apache.kafka.server.mirror.MirrorPartition;
 import org.apache.kafka.server.mirror.MirrorPartitionMetadata;
 import org.apache.kafka.server.mirror.MirrorPartitionState;
+import org.apache.kafka.server.util.KafkaScheduler;
+
+import org.slf4j.Logger;
 
 import java.util.Collection;
 import java.util.EnumSet;
@@ -58,8 +63,37 @@ public final class MirrorMetadataUtils {
     static final int LEADER_EPOCH_BUMP_THRESHOLD = 3;
     /** How far above the source epoch a bump moves the destination epoch. */
     private static final int LEADER_EPOCH_BUMP_INCREMENT = 10;
+    /**
+     * Fixed delay before retrying a failed coordinator or controller request. Failed partitions use the configurable
+     * exponential backoff instead.
+     */
+    static final long RETRY_BACKOFF_MS = 1_000;
 
     private MirrorMetadataUtils() { }
+
+    /**
+     * Returns the log context of a Cluster Mirroring component, which prefixes its log lines with its name and the
+     * broker id.
+     *
+     * @param component the component class.
+     * @param nodeId    the broker id.
+     */
+    public static LogContext logContext(Class<?> component, int nodeId) {
+        return new LogContext("[" + component.getSimpleName() + " brokerId=" + nodeId + "] ");
+    }
+
+    /**
+     * Returns the mirror partition of a topic partition, with the topic id from the metadata cache.
+     *
+     * @param metadataCache the metadata cache.
+     * @param mirrorName    the mirror name.
+     * @param topic         the topic name.
+     * @param partition     the partition index.
+     */
+    public static MirrorPartition mirrorPartition(MetadataCache metadataCache, String mirrorName, String topic,
+                                                  int partition) {
+        return new MirrorPartition(mirrorName, metadataCache.getTopicId(topic), partition);
+    }
 
     /**
      * Returns the names of the configured cluster mirrors.
@@ -95,7 +129,7 @@ public final class MirrorMetadataUtils {
      * @param image      the metadata image.
      * @param mirrorName the mirror name.
      */
-    public static Map<String, Set<Integer>> getTopicPartitionsMapping(MetadataImage image, String mirrorName) {
+    public static Map<String, Set<Integer>> getMirrorTopicPartitions(MetadataImage image, String mirrorName) {
         Map<String, Set<Integer>> result = new HashMap<>();
         image.topics().topicsById().values().forEach(topicImage -> {
             if (mirrorName.equals(topicImage.mirrorName())) {
@@ -125,13 +159,25 @@ public final class MirrorMetadataUtils {
     }
 
     /**
+     * Returns the desired mirror state of a topic, or {@code UNKNOWN} if the topic is not in the image.
+     *
+     * @param image the metadata image.
+     * @param topic the topic name.
+     */
+    public static MirrorPartitionState getDesiredMirrorState(MetadataImage image, String topic) {
+        TopicImage topicImage = image.topics().getTopic(topic);
+        return topicImage != null
+                ? MirrorPartitionState.fromValue(topicImage.desiredMirrorState()) : MirrorPartitionState.UNKNOWN;
+    }
+
+    /**
      * Returns the source cluster id of a mirror, or {@code null} if not set.
      *
      * @param metadataCache the metadata cache.
      * @param mirrorName    the mirror name.
      */
     public static String getSourceClusterId(MetadataCache metadataCache, String mirrorName) {
-        return (String) mirrorConfig(metadataCache, mirrorName).get("source.cluster.id");
+        return (String) mirrorConfigProperties(metadataCache, mirrorName).get("source.cluster.id");
     }
 
     /**
@@ -141,12 +187,12 @@ public final class MirrorMetadataUtils {
      * @param mirrorName    the mirror name.
      */
     public static String getSourceClusterBootstrap(MetadataCache metadataCache, String mirrorName) {
-        return Optional.ofNullable(mirrorConfig(metadataCache, mirrorName).get("bootstrap.servers"))
+        return Optional.ofNullable(mirrorConfigProperties(metadataCache, mirrorName).get("bootstrap.servers"))
                 .map(Object::toString)
                 .orElse(null);
     }
 
-    private static Properties mirrorConfig(MetadataCache metadataCache, String mirrorName) {
+    private static Properties mirrorConfigProperties(MetadataCache metadataCache, String mirrorName) {
         return metadataCache.config(new ConfigResource(ConfigResource.Type.CLUSTER_MIRROR, mirrorName));
     }
 
@@ -338,7 +384,7 @@ public final class MirrorMetadataUtils {
      * @param mirrorName    the mirror name.
      */
     public static ClusterMirrorConfig getMirrorConfig(MetadataCache metadataCache, String mirrorName) {
-        return ClusterMirrorConfig.fromProperties(mirrorConfig(metadataCache, mirrorName));
+        return ClusterMirrorConfig.fromProperties(mirrorConfigProperties(metadataCache, mirrorName));
     }
 
     /**
@@ -389,5 +435,21 @@ public final class MirrorMetadataUtils {
      */
     public static Throwable unwrapCompletionException(Throwable ex) {
         return ex instanceof CompletionException && ex.getCause() != null ? ex.getCause() : ex;
+    }
+
+    /**
+     * Schedules a retry of a failed operation, logging the reason.
+     *
+     * @param scheduler the scheduler running the retry.
+     * @param log       the logger of the component retrying.
+     * @param name      the name of the operation, which also names the scheduled task.
+     * @param task      the retry.
+     * @param delayMs   the delay before the retry.
+     * @param reason    why the operation is retried.
+     */
+    public static void scheduleRetry(KafkaScheduler scheduler, Logger log, String name, Runnable task, long delayMs,
+                                     String reason) {
+        log.warn("Scheduling retry for {} in {} ms. Reason: {}", name, delayMs, reason);
+        scheduler.scheduleOnce("retry-" + name, task, delayMs);
     }
 }
