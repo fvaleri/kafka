@@ -133,7 +133,7 @@ class MirrorSourceSyncer {
     private final MirrorMetadataCache mirrorCache;
     private final MetadataCache metadataCache;
     private final TransitionHandler transitionHandler;
-    private final Consumer<String> tombstoneWriter;
+    private final Consumer<String> deletedMirrorCleaner;
     private final Supplier<CompletableFuture<Set<String>>> localCoordinatorMirrorNames;
     private final EpochBumpHandler epochBumpHandler;
 
@@ -165,7 +165,7 @@ class MirrorSourceSyncer {
         MetadataCache metadataCache,
         Supplier<MetadataImage> metadataImageSupplier,
         TransitionHandler transitionHandler,
-        Consumer<String> tombstoneWriter,
+        Consumer<String> deletedMirrorCleaner,
         Supplier<CompletableFuture<Set<String>>> localCoordinatorMirrorNames,
         EpochBumpHandler epochBumpHandler
     ) {
@@ -180,7 +180,7 @@ class MirrorSourceSyncer {
         this.metadataCache = metadataCache;
         this.metadataImageSupplier = metadataImageSupplier;
         this.transitionHandler = transitionHandler;
-        this.tombstoneWriter = tombstoneWriter;
+        this.deletedMirrorCleaner = deletedMirrorCleaner;
         this.localCoordinatorMirrorNames = localCoordinatorMirrorNames;
         this.epochBumpHandler = epochBumpHandler;
 
@@ -483,7 +483,7 @@ class MirrorSourceSyncer {
             for (String mirrorName : localMirrorNames) {
                 if (!configuredMirrors.contains(mirrorName)) {
                     log.info("Found orphaned coordinator state for deleted mirror {}. Writing tombstones.", mirrorName);
-                    tombstoneWriter.accept(mirrorName);
+                    deletedMirrorCleaner.accept(mirrorName);
                     metricsGroup.removeMetric("MirrorTopicCount", Map.of("mirrorName", mirrorName));
                 }
             }

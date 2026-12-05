@@ -109,7 +109,7 @@ public class MirrorMetadataCache {
         mirrorPartitions.remove(mp);
     }
 
-    public void removePartitionMeatadata(String mirrorName) {
+    public void removePartitionMetadata(String mirrorName) {
         mirrorPartitions.keySet().removeIf(key -> key.mirrorName().equals(mirrorName));
     }
 

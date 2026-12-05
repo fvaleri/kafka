@@ -2740,10 +2740,18 @@ class ReplicaManager(val config: KafkaConfig,
 
   def waitForMirrorReplicaConvergence(tp: TopicPartition): CompletableFuture[Void] = {
     val future = new CompletableFuture[Void]()
-    getLog(tp).map(log => {
-      val partition = getPartitionOrException(tp)
-      partition.maybeCompleteMirrorConvergence(log, waitForAllReplicas = true, onCompleteCallback = Optional.of(_ => future.complete(null)))
-    })
+    // Fail rather than never complete, so that the caller can move the partition to FAILED and retry
+    try {
+      getLog(tp) match {
+        case Some(log) =>
+          val partition = getPartitionOrException(tp)
+          partition.maybeCompleteMirrorConvergence(log, waitForAllReplicas = true, onCompleteCallback = Optional.of(_ => future.complete(null)))
+        case None =>
+          future.completeExceptionally(new KafkaStorageException(s"Log of partition $tp is not available"))
+      }
+    } catch {
+      case e: Exception => future.completeExceptionally(e)
+    }
     future
   }
 }

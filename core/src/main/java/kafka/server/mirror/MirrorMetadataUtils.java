@@ -125,6 +125,18 @@ public final class MirrorMetadataUtils {
     }
 
     /**
+     * Returns the desired mirror state of a topic, or {@code UNKNOWN} if the topic is not in the image.
+     *
+     * @param image the metadata image.
+     * @param topic the topic name.
+     */
+    public static MirrorPartitionState getDesiredMirrorState(MetadataImage image, String topic) {
+        TopicImage topicImage = image.topics().getTopic(topic);
+        return topicImage != null
+                ? MirrorPartitionState.fromValue(topicImage.desiredMirrorState()) : MirrorPartitionState.UNKNOWN;
+    }
+
+    /**
      * Returns the source cluster id of a mirror, or {@code null} if not set.
      *
      * @param metadataCache the metadata cache.
