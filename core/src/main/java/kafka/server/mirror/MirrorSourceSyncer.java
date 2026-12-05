@@ -69,7 +69,6 @@ import org.apache.kafka.common.requests.DeleteAclsRequest;
 import org.apache.kafka.common.requests.IncrementalAlterConfigsRequest;
 import org.apache.kafka.common.resource.ResourceType;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
-import org.apache.kafka.common.utils.LogContext;
 import org.apache.kafka.coordinator.mirror.ClusterMirrorConfig;
 import org.apache.kafka.coordinator.mirror.ClusterMirrorConfig.MirrorAclRule;
 import org.apache.kafka.image.MetadataImage;
@@ -171,8 +170,8 @@ class MirrorSourceSyncer {
     ) {
         this.brokerConfig = brokerConfig;
         this.nodeId = brokerConfig.nodeId();
-        String name = "[" + MirrorSourceSyncer.class.getSimpleName() + " brokerId=" + nodeId + "] ";
-        this.log = new LogContext(name).logger(MirrorSourceSyncer.class);
+        this.log = MirrorMetadataUtils.logContext(MirrorSourceSyncer.class, nodeId)
+                .logger(MirrorSourceSyncer.class);
 
         this.replicaManagerSupplier = replicaManagerSupplier;
         this.controllerClient = controllerClient;
@@ -184,11 +183,9 @@ class MirrorSourceSyncer {
         this.localCoordinatorMirrorNames = localCoordinatorMirrorNames;
         this.epochBumpHandler = epochBumpHandler;
 
-        this.periodicScheduler = new KafkaScheduler(1, true, "mirror-syncer-per");
-        this.periodicScheduler.startup();
-
+        // Started by startup, when the coordinator starts up
+        this.periodicScheduler = new KafkaScheduler(1, true, "mirror-syncer-per-");
         this.onDemandScheduler = new KafkaScheduler(1, true, "mirror-syncer-ond-");
-        this.onDemandScheduler.startup();
 
         this.metricsGroup = new KafkaMetricsGroup(MirrorSourceSyncer.class);
         this.metadataRefreshError = metricsGroup.newMeter("TopicMetadataRefreshError", "errors", TimeUnit.SECONDS);
@@ -199,6 +196,8 @@ class MirrorSourceSyncer {
     }
 
     void startup() {
+        periodicScheduler.startup();
+        onDemandScheduler.startup();
         scheduleSourceClusterMetadataSync(brokerConfig.mirrorBrokerConfig().metadataRefreshIntervalMs());
     }
 
@@ -366,6 +365,17 @@ class MirrorSourceSyncer {
                 .toList();
     }
 
+    /** Schedules the periodic source metadata sync at the given interval. */
+    void scheduleSourceClusterMetadataSync(long intervalMs) {
+        ScheduledFuture<?> oldFuture = periodicTaskSchedule;
+        if (oldFuture != null) {
+            oldFuture.cancel(false);
+        }
+        periodicTaskSchedule = periodicScheduler.schedule("source-cluster-sync",
+                this::syncSourceClusterMetadata, intervalMs, intervalMs);
+        log.info("Scheduled source cluster sync with interval {} ms", intervalMs);
+    }
+
     /** Schedules an on-demand source topic metadata sync for the given mirror. */
     void scheduleOnceSourceTopicMetadataSync(String mirrorName) {
         if (!pendingTopicMetadataSyncs.containsKey(mirrorName)) {
@@ -374,22 +384,11 @@ class MirrorSourceSyncer {
         }
     }
 
-    /** Schedules the periodic source metadata sync at the given interval. */
-    void scheduleSourceClusterMetadataSync(long intervalMs) {
-        ScheduledFuture<?> oldFuture = periodicTaskSchedule;
-        if (oldFuture != null) {
-            oldFuture.cancel(false);
-        }
-        periodicTaskSchedule = periodicScheduler.schedule("source-cluster-sync",
-                this::doSourceClusterMetadataSync, intervalMs, intervalMs);
-        log.info("Scheduled source cluster sync with interval {} ms", intervalMs);
-    }
-
     /** Runs a full source cluster metadata sync. */
-    private void doSourceClusterMetadataSync() {
+    private void syncSourceClusterMetadata() {
         retryPendingTombstoneWrites();
 
-        Set<String> mirrors = MirrorMetadataUtils.getConfiguredMirrorNames(metadataImageSupplier.get());
+        Set<String> mirrors = MirrorMetadataUtils.getConfiguredMirrors(metadataImageSupplier.get());
         if (mirrors.isEmpty()) {
             return;
         }
@@ -432,7 +431,7 @@ class MirrorSourceSyncer {
             }
         }
         try {
-            var result = doSyncSourceTopicMetadata(mirrorName);
+            var result = fetchAndProcessSourceTopicMetadata(mirrorName);
             future.complete(result);
             return result;
         } catch (Exception e) {
@@ -479,7 +478,7 @@ class MirrorSourceSyncer {
             if (localMirrorNames == null || localMirrorNames.isEmpty()) {
                 return;
             }
-            Set<String> configuredMirrors = MirrorMetadataUtils.getConfiguredMirrorNames(metadataImageSupplier.get());
+            Set<String> configuredMirrors = MirrorMetadataUtils.getConfiguredMirrors(metadataImageSupplier.get());
             for (String mirrorName : localMirrorNames) {
                 if (!configuredMirrors.contains(mirrorName)) {
                     log.info("Found orphaned coordinator state for deleted mirror {}. Writing tombstones.", mirrorName);
@@ -516,7 +515,7 @@ class MirrorSourceSyncer {
         }
     }
 
-    private List<SourceTopicMetadata> doSyncSourceTopicMetadata(String mirrorName) {
+    private List<SourceTopicMetadata> fetchAndProcessSourceTopicMetadata(String mirrorName) {
         Set<String> topics = MirrorMetadataUtils.getMirrorTopics(metadataImageSupplier.get(), mirrorName,
                 EnumSet.of(MirrorPartitionState.MIRRORING, MirrorPartitionState.PAUSED));
         if (topics.isEmpty()) {
@@ -564,12 +563,7 @@ class MirrorSourceSyncer {
         sourceTopicMetadata.forEach(ti -> {
             int sourcePartitionCount = ti.partitions().size();
 
-            ti.partitions().forEach(pi -> {
-                if (pi.leader() != null) {
-                    mirrorCache.updateSourceClusterLeader(mirrorName, pi.topicPartition(),
-                            new MirrorMetadataCache.SourceClusterLeader(Optional.of(pi.leader()), pi.leaderEpoch().orElse(0)));
-                }
-            });
+            ti.partitions().forEach(pi -> cacheSourceLeader(mirrorName, pi.topicPartition(), pi.leader(), pi.leaderEpoch()));
 
             // Pre-KIP-516 sources (Kafka < 2.8) return ZERO_UUID; fall back to name-based lookup.
             // Name-based lookup cannot detect topic delete-and-recreate on the source. If this
@@ -1224,12 +1218,16 @@ class MirrorSourceSyncer {
      * syncSourceTopicState populates the cache.
      */
     private void cacheSourceLeaders(String mirrorName, Collection<TopicDescription> descriptions) {
-        descriptions.forEach(td -> td.partitions().forEach(pi -> {
-            if (pi.leader() != null) {
-                mirrorCache.updateSourceClusterLeader(mirrorName, new TopicPartition(td.name(), pi.partition()),
-                        new MirrorMetadataCache.SourceClusterLeader(Optional.of(pi.leader()), pi.leaderEpoch().orElse(0)));
-            }
-        }));
+        descriptions.forEach(td -> td.partitions().forEach(pi ->
+                cacheSourceLeader(mirrorName, new TopicPartition(td.name(), pi.partition()), pi.leader(), pi.leaderEpoch())));
+    }
+
+    /** Caches the source leader of a partition, if it has one. */
+    private void cacheSourceLeader(String mirrorName, TopicPartition tp, Node leader, Optional<Integer> leaderEpoch) {
+        if (leader != null) {
+            mirrorCache.updateSourceClusterLeader(mirrorName, tp,
+                    new MirrorMetadataCache.SourceClusterLeader(Optional.of(leader), leaderEpoch.orElse(0)));
+        }
     }
 
     record TimeoutHandler(Logger log, Meter errorMeter) implements ControllerRequestCompletionHandler {

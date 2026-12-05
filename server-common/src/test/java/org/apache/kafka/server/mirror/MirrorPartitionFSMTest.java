@@ -45,6 +45,13 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MirrorPartitionFSMTest {
+    @Test
+    void testNullArgumentsAreInvalid() {
+        assertFalse(MirrorPartitionFSM.isValidTransition(UNKNOWN, null, MIRRORING));
+        assertFalse(MirrorPartitionFSM.isValidTransition(UNKNOWN, MIRRORING, null));
+        assertFalse(MirrorPartitionFSM.isValidTransition(null, FAILED, MIRRORING));
+    }
+
     @ParameterizedTest(name = "{0} -> {1}")
     @MethodSource("validTransitions")
     void testValidTransitions(MirrorPartitionState source, MirrorPartitionState target) {
@@ -114,31 +121,15 @@ class MirrorPartitionFSMTest {
 
 
     @ParameterizedTest(name = "{0}/{1} for {2} -> {3}")
-    @MethodSource("nextStatesTowards")
-    void testNextStateTowards(MirrorPartitionState previousState,
-                              MirrorPartitionState currentState,
-                              MirrorPartitionState desiredState,
-                              Optional<MirrorPartitionState> expected) {
-        assertEquals(expected, MirrorPartitionFSM.nextStateTowards(previousState, currentState, desiredState));
+    @MethodSource("nextStates")
+    void testNextState(MirrorPartitionState previousState,
+                       MirrorPartitionState currentState,
+                       MirrorPartitionState desiredState,
+                       Optional<MirrorPartitionState> expected) {
+        assertEquals(expected, MirrorPartitionFSM.nextState(previousState, currentState, desiredState));
     }
 
-    @Test
-    void testNextStateTowardsIsAlwaysAValidStateChange() {
-        for (MirrorPartitionState previousState : MirrorPartitionState.values()) {
-            for (MirrorPartitionState currentState : MirrorPartitionState.values()) {
-                for (MirrorPartitionState desiredState : MirrorPartitionState.values()) {
-                    MirrorPartitionFSM.nextStateTowards(previousState, currentState, desiredState).ifPresent(target -> {
-                        String transition = previousState + "/" + currentState + " -> " + target + " for " + desiredState;
-                        assertNotEquals(currentState, target, "Self-transition " + transition);
-                        assertTrue(MirrorPartitionFSM.isValidTransition(previousState, currentState, target),
-                                "Invalid transition " + transition);
-                    });
-                }
-            }
-        }
-    }
-
-    static Stream<Arguments> nextStatesTowards() {
+    static Stream<Arguments> nextStates() {
         return Stream.of(
                 // Stop
                 Arguments.of(UNKNOWN, MIRRORING, STOPPED, Optional.of(STOPPING)),
@@ -149,6 +140,7 @@ class MirrorPartitionFSMTest {
                 Arguments.of(LOG_ALIGNMENT, FAILED, STOPPED, Optional.of(STOPPED)),
                 Arguments.of(STOPPING, FAILED, STOPPED, Optional.of(STOPPING)),
                 Arguments.of(EPOCH_FENCING, FAILED, STOPPED, Optional.empty()),
+                Arguments.of(UNKNOWN, FAILED, STOPPED, Optional.empty()),
                 Arguments.of(UNKNOWN, EPOCH_FENCING, STOPPED, Optional.empty()),
                 Arguments.of(UNKNOWN, ULE_RECOVERY, STOPPED, Optional.empty()),
                 Arguments.of(UNKNOWN, PAUSING, STOPPED, Optional.empty()),
@@ -175,6 +167,22 @@ class MirrorPartitionFSMTest {
                 Arguments.of(UNKNOWN, PAUSED, UNKNOWN, Optional.empty()),
                 Arguments.of(UNKNOWN, UNKNOWN, UNKNOWN, Optional.empty())
         );
+    }
+
+    @Test
+    void testNextStateIsAlwaysAValidStateChange() {
+        for (MirrorPartitionState previousState : MirrorPartitionState.values()) {
+            for (MirrorPartitionState currentState : MirrorPartitionState.values()) {
+                for (MirrorPartitionState desiredState : MirrorPartitionState.values()) {
+                    MirrorPartitionFSM.nextState(previousState, currentState, desiredState).ifPresent(target -> {
+                        String transition = previousState + "/" + currentState + " -> " + target + " for " + desiredState;
+                        assertNotEquals(currentState, target, "Self-transition " + transition);
+                        assertTrue(MirrorPartitionFSM.isValidTransition(previousState, currentState, target),
+                                "Invalid transition " + transition);
+                    });
+                }
+            }
+        }
     }
 
     @Test
@@ -220,25 +228,5 @@ class MirrorPartitionFSMTest {
     @Test
     void testFailedDuringLogAlignmentCanTransitionToStopped() {
         assertTrue(MirrorPartitionFSM.isValidTransition(LOG_ALIGNMENT, FAILED, STOPPED));
-    }
-
-    @Test
-    void testNullArgumentsAreInvalid() {
-        assertFalse(MirrorPartitionFSM.isValidTransition(UNKNOWN, null, MIRRORING));
-        assertFalse(MirrorPartitionFSM.isValidTransition(UNKNOWN, MIRRORING, null));
-        assertFalse(MirrorPartitionFSM.isValidTransition(null, FAILED, MIRRORING));
-    }
-    @Test
-    void testNextStopState() {
-        assertEquals(Optional.of(STOPPING), MirrorPartitionFSM.nextStopState(UNKNOWN, MIRRORING));
-        assertEquals(Optional.of(STOPPING), MirrorPartitionFSM.nextStopState(UNKNOWN, PAUSED));
-        assertEquals(Optional.of(STOPPED), MirrorPartitionFSM.nextStopState(UNKNOWN, LOG_ALIGNMENT));
-        assertEquals(Optional.of(STOPPING), MirrorPartitionFSM.nextStopState(MIRRORING, FAILED));
-        assertEquals(Optional.of(STOPPING), MirrorPartitionFSM.nextStopState(PAUSED, FAILED));
-        assertEquals(Optional.of(STOPPED), MirrorPartitionFSM.nextStopState(LOG_ALIGNMENT, FAILED));
-        assertEquals(Optional.empty(), MirrorPartitionFSM.nextStopState(EPOCH_FENCING, FAILED));
-        assertEquals(Optional.empty(), MirrorPartitionFSM.nextStopState(UNKNOWN, FAILED));
-        assertEquals(Optional.empty(), MirrorPartitionFSM.nextStopState(UNKNOWN, UNKNOWN));
-        assertEquals(Optional.empty(), MirrorPartitionFSM.nextStopState(UNKNOWN, EPOCH_FENCING));
     }
 }

@@ -28,6 +28,9 @@ import java.util.Optional;
  * previous state), which the coordinator applies when writing a transition. Which transitions are allowed is defined
  * by {@link MirrorPartitionFSM}.
  *
+ * <p>Instances are built with {@link Builder}, starting from {@link #EMPTY} or from existing metadata, so that every
+ * field is set by name. The canonical constructor is public only because records require it.
+ *
  * @param state          The {@link MirrorPartitionState}.
  * @param stateEpoch     The current state epoch for the partition, which tells when the cached metadata
  *                       can be safely updated.
@@ -248,7 +251,12 @@ public record MirrorPartitionMetadata(
             newPreviousState = MirrorPartitionState.UNKNOWN;
         }
 
-        return new MirrorPartitionMetadata(targetState, targetStateEpoch, current.lastMirror(),
-                newErrorMessage, newRetryAttempt, newPreviousState);
+        return new Builder(current)
+                .withState(targetState)
+                .withStateEpoch(targetStateEpoch)
+                .withErrorMessage(newErrorMessage)
+                .withRetryAttempt(newRetryAttempt)
+                .withPreviousState(newPreviousState)
+                .build();
     }
 }

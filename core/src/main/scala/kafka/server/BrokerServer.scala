@@ -351,8 +351,8 @@ class BrokerServer(
         config,
         clientToControllerChannelManager,
         () => replicaManager,
-        mirrorCache,
         metadataCache,
+        mirrorCache,
         metrics,
         time
       )

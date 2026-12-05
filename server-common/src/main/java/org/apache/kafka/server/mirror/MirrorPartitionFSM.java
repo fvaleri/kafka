@@ -55,13 +55,12 @@ import java.util.Optional;
  * FAILED ---> STOPPED         (previous state LOG_ALIGNMENT)
  * }</pre>
  *
- * <p>Self-transitions are always valid. The rules answer three questions, from the most general to the most specific:
+ * <p>Self-transitions are always valid. The rules answer two questions, from the most general to the most specific:
  * <ul>
  *   <li>{@link #isValidTransition}: whether a transition is allowed. The coordinator enforces it when writing a
  *       transition (through {@link MirrorPartitionMetadata#applyStateTransition}), and the broker uses it to validate
  *       admin requests, so that they cannot drift apart.</li>
- *   <li>{@link #nextStopState}: which of the stop transitions applies from a given state.</li>
- *   <li>{@link #nextStateTowards}: which transition moves a partition towards the desired state of its topic. The
+ *   <li>{@link #nextState}: which transition moves a partition towards the desired state of its topic. The
  *       broker leading the partition uses it to reconcile the desired state, both when it changes and whenever the
  *       partition reaches a state from which a previously requested change can be applied.</li>
  * </ul>
@@ -146,7 +145,9 @@ public final class MirrorPartitionFSM {
      * never a self-transition.
      *
      * <ul>
-     *   <li>{@code STOPPED}: the {@link #nextStopState}, unless already {@code STOPPING} or {@code STOPPED}.</li>
+     *   <li>{@code STOPPED}: {@code STOPPING} to run the cleanup sequence, or {@code STOPPED} directly when there is
+     *       nothing to clean up (abandoning {@code LOG_ALIGNMENT}, also after failing in it), unless already
+     *       {@code STOPPING} or {@code STOPPED}.</li>
      *   <li>{@code PAUSED}: {@code PAUSING} from {@code MIRRORING}.</li>
      *   <li>{@code MIRRORING}: {@code MIRRORING} from {@code PAUSED} (resume), or {@code LOG_ALIGNMENT} from
      *       {@code STOPPED} or {@code UNKNOWN} (start).</li>
@@ -158,12 +159,20 @@ public final class MirrorPartitionFSM {
      * @param desiredState  the desired state of the topic.
      * @return the transition towards the desired state, or empty if there is none from the current state.
      */
-    public static Optional<MirrorPartitionState> nextStateTowards(MirrorPartitionState previousState,
-                                                                  MirrorPartitionState currentState,
-                                                                  MirrorPartitionState desiredState) {
+    public static Optional<MirrorPartitionState> nextState(MirrorPartitionState previousState,
+                                                           MirrorPartitionState currentState,
+                                                           MirrorPartitionState desiredState) {
         return switch (desiredState) {
-            case STOPPED -> currentState == MirrorPartitionState.STOPPED || currentState == MirrorPartitionState.STOPPING
-                    ? Optional.empty() : nextStopState(previousState, currentState);
+            case STOPPED -> {
+                if (currentState == MirrorPartitionState.STOPPED || currentState == MirrorPartitionState.STOPPING) {
+                    yield Optional.empty();
+                } else if (isValidTransition(previousState, currentState, MirrorPartitionState.STOPPING)) {
+                    yield Optional.of(MirrorPartitionState.STOPPING);
+                } else if (isValidTransition(previousState, currentState, MirrorPartitionState.STOPPED)) {
+                    yield Optional.of(MirrorPartitionState.STOPPED);
+                }
+                yield Optional.empty();
+            }
             case PAUSED -> currentState == MirrorPartitionState.MIRRORING
                     ? Optional.of(MirrorPartitionState.PAUSING) : Optional.empty();
             case MIRRORING -> switch (currentState) {
@@ -173,24 +182,5 @@ public final class MirrorPartitionFSM {
             };
             default -> Optional.empty();
         };
-    }
-
-    /**
-     * Returns the stop transition allowed from the given state: {@code STOPPING} to run the cleanup sequence,
-     * or {@code STOPPED} directly when there is nothing to clean up (e.g. abandoning {@code LOG_ALIGNMENT}).
-     *
-     * @param previousState the state recorded before entering {@code FAILED}.
-     * @param currentState  the current state.
-     * @return the next stop state, or empty if the partition cannot be stopped from its current state.
-     */
-    public static Optional<MirrorPartitionState> nextStopState(MirrorPartitionState previousState,
-                                                               MirrorPartitionState currentState) {
-        if (isValidTransition(previousState, currentState, MirrorPartitionState.STOPPING)) {
-            return Optional.of(MirrorPartitionState.STOPPING);
-        }
-        if (isValidTransition(previousState, currentState, MirrorPartitionState.STOPPED)) {
-            return Optional.of(MirrorPartitionState.STOPPED);
-        }
-        return Optional.empty();
     }
 }

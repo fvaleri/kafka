@@ -203,7 +203,7 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
 
         log.info("Starting up");
         try {
-            mirrorManager.onCoordStartup(
+            mirrorManager.onCoordinatorStartup(
                 this::partitionFor,
                 new MetadataManagerBridge.CoordinatorReader() {
                     @Override
@@ -257,7 +257,7 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
             log.info("Shutting down before the service was initialized");
         }
         log.info("Shutting down");
-        mirrorManager.onCoordShutdown();
+        mirrorManager.onCoordinatorShutdown();
         try {
             scheduler.shutdown();
         } catch (InterruptedException e) {

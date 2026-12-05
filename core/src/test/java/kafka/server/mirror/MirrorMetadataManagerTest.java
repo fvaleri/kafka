@@ -16,8 +16,6 @@
  */
 package kafka.server.mirror;
 
-import kafka.cluster.Partition;
-import kafka.log.LogManager;
 import kafka.server.KafkaConfig;
 import kafka.server.ReplicaManager;
 import kafka.utils.TestUtils;
@@ -26,19 +24,19 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.KafkaStorageException;
+import org.apache.kafka.common.message.ReadMirrorStatesResponseData;
+import org.apache.kafka.common.message.WriteMirrorStatesResponseData;
 import org.apache.kafka.common.metadata.ConfigRecord;
 import org.apache.kafka.common.metadata.MirrorTopicStateChangeRecord;
 import org.apache.kafka.common.metadata.PartitionRecord;
 import org.apache.kafka.common.metadata.TopicRecord;
-import org.apache.kafka.common.message.ReadMirrorStatesResponseData;
-import org.apache.kafka.common.message.WriteMirrorStatesResponseData;
 import org.apache.kafka.common.metrics.Metrics;
 import org.apache.kafka.common.protocol.ApiMessage;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.utils.Time;
 import org.apache.kafka.coordinator.mirror.ClusterMirrorBrokerConfig;
-import org.apache.kafka.coordinator.mirror.ClusterMirrorCoordinator.MirrorStateWrite;
 import org.apache.kafka.coordinator.mirror.ClusterMirrorConfig;
+import org.apache.kafka.coordinator.mirror.ClusterMirrorCoordinator.MirrorStateWrite;
 import org.apache.kafka.coordinator.mirror.MetadataManagerBridge;
 import org.apache.kafka.image.MetadataDelta;
 import org.apache.kafka.image.MetadataImage;
@@ -107,21 +105,15 @@ public class MirrorMetadataManagerTest {
         KafkaConfig config = KafkaConfig.fromProps(props);
 
         when(replicaManager.mirrorFetcherManager()).thenReturn(fetcherManager);
-        when(replicaManager.getLog(TP)).thenReturn(Option.empty());
-        Partition partition = mock(Partition.class);
-        when(partition.log()).thenReturn(Option.empty());
-        when(replicaManager.getPartitionOrException(TP)).thenReturn(partition);
         UnifiedLog log = mock(UnifiedLog.class);
         when(log.latestEpoch()).thenReturn(Optional.of(1));
-        LogManager logManager = mock(LogManager.class);
-        when(logManager.getLog(TP, false)).thenReturn(Option.apply(log));
-        when(replicaManager.logManager()).thenReturn(logManager);
+        when(replicaManager.getLog(TP)).thenReturn(Option.apply(log));
 
         MetadataCache metadataCache = mock(MetadataCache.class);
         when(metadataCache.getTopicId(TOPIC)).thenReturn(TOPIC_ID);
 
         manager = new MirrorMetadataManager("dst-cluster", config, mock(NodeToControllerChannelManager.class),
-                () -> replicaManager, MirrorMetadataCache.empty(), metadataCache, metrics, Time.SYSTEM);
+                () -> replicaManager, metadataCache, MirrorMetadataCache.empty(), metrics, Time.SYSTEM);
     }
 
     /**
@@ -132,7 +124,7 @@ public class MirrorMetadataManagerTest {
         publishInitialImage(state);
 
         // Startup reconciles the partition, which re-asserts its state (starting the fetchers if MIRRORING)
-        manager.onCoordStartup(mp -> 0, coordinator, coordinator);
+        manager.onCoordinatorStartup(mp -> 0, coordinator, coordinator);
         coordinator.nextRead().complete(readResult(state, 5, MirrorPartitionState.UNKNOWN));
         PendingWrite reassert = coordinator.nextWrite();
         assertEquals(state, reassert.write().state());
@@ -224,6 +216,23 @@ public class MirrorMetadataManagerTest {
     }
 
     @Test
+    public void testStopWithoutLogFailsThePartition() throws Exception {
+        startup(MirrorPartitionState.MIRRORING);
+        when(replicaManager.getLog(TP)).thenReturn(Option.empty());
+
+        publish(desiredStateRecord(MirrorPartitionState.STOPPED));
+        coordinator.nextRead().complete(readResult(MirrorPartitionState.MIRRORING, 6, MirrorPartitionState.UNKNOWN));
+        coordinator.nextWrite().accept(MirrorPartitionState.STOPPING, 7, MirrorPartitionState.UNKNOWN, (short) 0);
+
+        // The partition fails before the last mirror epoch is written, so that the automatic retry resumes the stop
+        PendingWrite failedWrite = coordinator.nextWrite();
+        assertEquals(MirrorPartitionState.FAILED, failedWrite.write().state());
+        assertEquals("Log of partition " + TP + " is not available", failedWrite.write().errorMessage());
+        assertEquals(7, failedWrite.write().stateEpoch());
+        verify(fetcherManager, times(1)).removeFetcherForPartitions(any());
+    }
+
+    @Test
     public void testFailedWriteErrorIsRetried() throws Exception {
         startup(MirrorPartitionState.MIRRORING);
 
@@ -245,7 +254,7 @@ public class MirrorMetadataManagerTest {
     @Test
     public void testStartFromUnknownWriteErrorIsRetried() throws Exception {
         publishInitialImage(MirrorPartitionState.MIRRORING);
-        manager.onCoordStartup(mp -> 0, coordinator, coordinator);
+        manager.onCoordinatorStartup(mp -> 0, coordinator, coordinator);
         coordinator.nextRead().complete(readResult(MirrorPartitionState.UNKNOWN, 0, MirrorPartitionState.UNKNOWN));
         PendingWrite startWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.LOG_ALIGNMENT, startWrite.write().state());
