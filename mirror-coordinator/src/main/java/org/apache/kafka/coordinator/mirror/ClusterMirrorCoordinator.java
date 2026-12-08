@@ -148,7 +148,8 @@ public interface ClusterMirrorCoordinator {
      * @param stateEpoch the epoch counter for the state value
      * @param lastMirror the last mirror epoch and offset from the source topic
      * @param errorMessage error message if the state is in error, null otherwise
-     * @param retryAttempt the current retry attempt number for failed mirrors
+     * @param resetRetries whether to reset the retry attempt count and the previous state (e.g. after a successful
+     *                     fetch or a manual recovery), ignored when entering FAILED
      * @param nonRetryable true if the error is non-retriable and requires manual intervention
      */
     record MirrorStateWrite(
@@ -158,7 +159,7 @@ public interface ClusterMirrorCoordinator {
             int stateEpoch,
             LastMirror lastMirror,
             String errorMessage,
-            short retryAttempt,
+            boolean resetRetries,
             boolean nonRetryable
     ) { }
 }

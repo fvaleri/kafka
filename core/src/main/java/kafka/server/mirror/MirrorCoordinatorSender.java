@@ -552,7 +552,7 @@ class MirrorCoordinatorSender {
                 partitionData.setPartitionIndex(m.partition());
                 partitionData.setErrorMessage(m.errorMessage());
                 partitionData.setNonRetryable(m.nonRetryable());
-                partitionData.setRetryAttempt(m.retryAttempt());
+                partitionData.setResetRetries(m.resetRetries());
 
                 WriteMirrorStatesRequestData.TopicMetadataCollection topicColl =
                     nodeToTopics.computeIfAbsent(coordinatorNode, k -> new WriteMirrorStatesRequestData.TopicMetadataCollection());

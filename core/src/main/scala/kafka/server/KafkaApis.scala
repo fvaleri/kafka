@@ -5004,7 +5004,7 @@ class KafkaApis(val requestChannel: RequestChannel,
           new LastMirror(part.lastMirrorOffset(), part.lastMirrorEpoch()) else null
         topicState.add(new MirrorStateWrite(part.partitionIndex(),
           MirrorPartitionState.fromValue(part.state()), part.leaderEpoch(), part.stateEpoch(),
-            lastMirrorEpoch, part.errorMessage(), part.retryAttempt(), part.nonRetryable()))
+            lastMirrorEpoch, part.errorMessage(), part.resetRetries(), part.nonRetryable()))
       })
       mirrorState.put(topic.topicName(), topicState)
     })

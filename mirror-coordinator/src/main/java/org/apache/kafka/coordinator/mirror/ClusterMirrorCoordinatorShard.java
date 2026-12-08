@@ -346,8 +346,7 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
                             writePartitionState(mirrorName, tp, partition.state(),
                                     partition.leaderEpoch(), partition.stateEpoch(),
                                     partition.errorMessage(), partition.nonRetryable(),
-                                    // retryAttempt=0 requests an explicit reset (-1 means unset)
-                                    partition.retryAttempt() == 0, pendingStates);
+                                    partition.resetRetries(), pendingStates);
                     records.addAll(result.records());
                     results.put(tp, new PartitionWriteResult(Errors.NONE, result.response()));
                 } catch (FencedLeaderEpochException e) {

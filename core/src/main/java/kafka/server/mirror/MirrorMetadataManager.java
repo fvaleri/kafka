@@ -536,7 +536,7 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
             MirrorStateWrite write = new MirrorStateWrite(tp.partition(), targetState,
                     MirrorMetadataUtils.getLeaderEpoch(metadataImage, tp),
                     mirrorCache.getPartitionMetadata(mp).stateEpoch(),
-                    null, errorMessage, (short) -1, nonRetryable);
+                    null, errorMessage, false, nonRetryable);
             writes.computeIfAbsent(tp.topic(), k -> new HashSet<>()).add(write);
         }
         return writes;
@@ -664,7 +664,7 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
         MirrorStateWrite retry = new MirrorStateWrite(write.partition(), write.state(),
                 MirrorMetadataUtils.getLeaderEpoch(metadataImage, tp),
                 mirrorCache.getPartitionMetadata(mirrorPartition(mirrorName, tp)).stateEpoch(),
-                write.lastMirror(), write.errorMessage(), write.retryAttempt(), write.nonRetryable());
+                write.lastMirror(), write.errorMessage(), write.resetRetries(), write.nonRetryable());
         sendStateWrites(mirrorName, Map.of(tp.topic(), Set.of(retry)));
     }
 
@@ -692,7 +692,7 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
         }
 
         MirrorStateWrite write = new MirrorStateWrite(tp.partition(), state, MirrorMetadataUtils.getLeaderEpoch(metadataImage, tp),
-                existing.stateEpoch(), null, null, (short) 0, false);
+                existing.stateEpoch(), null, null, true, false);
         coordSender.writeStates(mirrorName, Map.of(tp.topic(), Set.of(write)))
             .thenAccept(data -> {
                 var result = MirrorMetadataUtils.findPartitionResult(data, tp.topic(), tp.partition());
@@ -943,7 +943,7 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
         MirrorPartition mp = mirrorPartition(mirrorName, tp);
         MirrorStateWrite write = new MirrorStateWrite(tp.partition(), null,
                 MirrorMetadataUtils.getLeaderEpoch(metadataImage, tp), mirrorCache.getPartitionMetadata(mp).stateEpoch(),
-                lastMirror, null, (short) -1, false);
+                lastMirror, null, false, false);
         return coordSender.writeStates(mirrorName, Map.of(tp.topic(), Set.of(write)))
             .thenAccept(data -> {
                 var result = MirrorMetadataUtils.findPartitionResult(data, tp.topic(), tp.partition());
@@ -1221,7 +1221,7 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
                                 // Same leader epoch as regular writes, so that the coordinator fencing check stays meaningful
                                 int leaderEpoch = MirrorMetadataUtils.getLeaderEpoch(metadataImage, new TopicPartition(topic, i));
                                 MirrorStateWrite write = new MirrorStateWrite(i, mpm.previousState(),
-                                        leaderEpoch, mpm.stateEpoch(), null, null, (short) 0, false);
+                                        leaderEpoch, mpm.stateEpoch(), null, null, true, false);
                                 writes.computeIfAbsent(topic, k -> new HashSet<>()).add(write);
                             }
                         }
