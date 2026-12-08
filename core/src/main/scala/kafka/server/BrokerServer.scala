@@ -344,7 +344,7 @@ class BrokerServer(
        */
       val defaultActionQueue = new DelayedActionQueue
 
-      mirrorCache = MirrorMetadataCache.empty()
+      mirrorCache = new MirrorMetadataCache()
 
       mirrorManager = new MirrorMetadataManager(
         clusterId,

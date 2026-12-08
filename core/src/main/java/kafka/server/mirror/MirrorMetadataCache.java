@@ -44,12 +44,6 @@ public class MirrorMetadataCache {
     private final Map<MirrorPartition, MirrorPartitionMetadata> mirrorPartitions = new ConcurrentHashMap<>();
     private final Map<String, Map<TopicPartition, SourceClusterLeader>> sourceLeaders = new ConcurrentHashMap<>();
 
-    public static MirrorMetadataCache empty() {
-        return new MirrorMetadataCache();
-    }
-
-    private MirrorMetadataCache() { }
-
     public void clear() {
         mirrorPartitions.clear();
         sourceLeaders.clear();

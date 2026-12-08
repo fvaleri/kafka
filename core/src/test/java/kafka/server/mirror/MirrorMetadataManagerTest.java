@@ -96,7 +96,7 @@ public class MirrorMetadataManagerTest {
     private final ReplicaManager replicaManager = mock(ReplicaManager.class);
     private final MirrorFetcherManager fetcherManager = mock(MirrorFetcherManager.class);
     private final Metrics metrics = new Metrics();
-    private final MirrorMetadataCache mirrorCache = MirrorMetadataCache.empty();
+    private final MirrorMetadataCache mirrorCache = new MirrorMetadataCache();
     private MirrorMetadataManager manager;
     private MetadataImage image = MetadataImage.EMPTY;
 
@@ -129,7 +129,7 @@ public class MirrorMetadataManagerTest {
         publishInitialImage(state);
 
         // Startup reconciles the partition, which re-asserts its state (starting the fetchers if MIRRORING)
-        manager.onCoordinatorStartup(mp -> 0, coordinator, coordinator);
+        manager.onCoordinatorStartup(mp -> NODE_ID, coordinator, coordinator);
         coordinator.nextRead().complete(readResult(state, 5, MirrorPartitionState.UNKNOWN));
         PendingWrite reassert = coordinator.nextWrite();
         assertEquals(state, reassert.write().state());
@@ -241,7 +241,7 @@ public class MirrorMetadataManagerTest {
     public void testRecoveredPartitionIsInstalledInCache() throws Exception {
         startup(MirrorPartitionState.MIRRORING);
         // A non-retryable failure, so that no automatic retry runs
-        manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.FAILED, "fatal", true);
+        manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.FAILED, "Fatal", true);
         coordinator.nextWrite().accept(MirrorPartitionState.FAILED, 7, MirrorPartitionState.MIRRORING,
                 MirrorPartitionMetadata.NON_RETRYABLE_ERROR);
 
@@ -303,7 +303,7 @@ public class MirrorMetadataManagerTest {
     public void testFailedWriteErrorIsRetried() throws Exception {
         startup(MirrorPartitionState.MIRRORING);
 
-        manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.FAILED, "fetch failed", false);
+        manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.FAILED, "Fetch failed", false);
         coordinator.nextWrite().reject(Errors.NOT_COORDINATOR);
 
         // There is nothing to fall back to, so the FAILED write is sent again after a refresh
@@ -365,6 +365,8 @@ public class MirrorMetadataManagerTest {
         PendingWrite resumedWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.MIRRORING, resumedWrite.write().state());
         assertEquals(10, resumedWrite.write().stateEpoch());
+
+        // Entering MIRRORING starts the fetchers again
         resumedWrite.accept(MirrorPartitionState.MIRRORING, 11, MirrorPartitionState.UNKNOWN, (short) 0);
         verify(replicaManager, times(2)).maybeCreateMirrorFetchers(eq(MIRROR), anySet());
     }
