@@ -25,11 +25,8 @@ import java.util.Optional;
  * An immutable snapshot of the mirror metadata of a partition.
  *
  * <p>{@link #applyStateTransition} computes the metadata after a transition (error message, retry attempt count,
- * previous state), which the coordinator applies when writing a transition. Which transitions are allowed is defined
- * by {@link MirrorPartitionFSM}.
- *
- * <p>Instances are built with {@link Builder}, starting from {@link #EMPTY} or from existing metadata, so that every
- * field is set by name. The canonical constructor is public only because records require it.
+ * previous state), which the coordinator applies when writing a new state to {@code __mirror_state} log.
+ * Which transitions are allowed is defined by {@link MirrorPartitionFSM}.
  *
  * @param state          The {@link MirrorPartitionState}.
  * @param stateEpoch     The current state epoch for the partition, which tells when the cached metadata
@@ -178,9 +175,9 @@ public record MirrorPartitionMetadata(
      * @param targetState        the target state of the transition.
      * @param targetStateEpoch   the state epoch for the transition.
      * @param errorMessage       the error message to record, or empty if none.
-     * @param nonRetryable       whether the error is non-retryable.
      * @param resetRetries       whether to reset the retry attempt count and previous state,
      *                           ignored when entering {@code FAILED}.
+     * @param nonRetryable       whether the error is non-retryable.
      * @param maxRetryAttempts   the upper bound for the retry attempt count.
      * @return the metadata after the transition.
      * @throws IllegalStateException if the transition is invalid according to {@link MirrorPartitionFSM#isValidTransition}.
@@ -190,8 +187,8 @@ public record MirrorPartitionMetadata(
                                                                MirrorPartitionState targetState,
                                                                int targetStateEpoch,
                                                                Optional<String> errorMessage,
-                                                               boolean nonRetryable,
                                                                boolean resetRetries,
+                                                               boolean nonRetryable,
                                                                short maxRetryAttempts) {
         Objects.requireNonNull(current);
         Objects.requireNonNull(targetState);

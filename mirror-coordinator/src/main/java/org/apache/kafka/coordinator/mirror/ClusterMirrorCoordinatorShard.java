@@ -413,7 +413,7 @@ public class ClusterMirrorCoordinatorShard implements CoordinatorShard<Coordinat
         int newLeaderEpoch = leaderEpoch != -1 ? leaderEpoch : current.leaderEpoch();
         int newStateEpoch = current.stateEpoch() + 1;
         MirrorPartitionMetadata updated = MirrorPartitionMetadata.applyStateTransition(existing, state,
-                newStateEpoch, Optional.ofNullable(errorMessage), nonRetryable, resetRetries,
+                newStateEpoch, Optional.ofNullable(errorMessage), resetRetries, nonRetryable,
                 mirrorConfig.failedRetryMaxAttempts());
         pendingStates.put(mp, new PendingPartitionState(updated, newLeaderEpoch, newStateEpoch));
 

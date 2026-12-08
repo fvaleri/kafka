@@ -310,7 +310,7 @@ public class MirrorMetadataManagerTest {
         coordinator.nextRead().complete(readResult(MirrorPartitionState.MIRRORING, 6, MirrorPartitionState.UNKNOWN));
         PendingWrite retryWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.FAILED, retryWrite.write().state());
-        assertEquals("fetch failed", retryWrite.write().errorMessage());
+        assertEquals("Fetch failed", retryWrite.write().errorMessage());
         assertEquals(6, retryWrite.write().stateEpoch());
         retryWrite.accept(MirrorPartitionState.FAILED, 7, MirrorPartitionState.MIRRORING, (short) 1);
 

@@ -55,38 +55,33 @@ import java.util.Optional;
  * FAILED ---> STOPPED         (previous state LOG_ALIGNMENT)
  * }</pre>
  *
- * <p>Self-transitions are always valid. The rules answer two questions, from the most general to the most specific:
- * <ul>
- *   <li>{@link #isValidTransition}: whether a transition is allowed. The coordinator enforces it when writing a
- *       transition (through {@link MirrorPartitionMetadata#applyStateTransition}), and the broker uses it to validate
- *       admin requests, so that they cannot drift apart.</li>
- *   <li>{@link #nextState}: which transition moves a partition towards the desired state of its topic. The
- *       broker leading the partition uses it to reconcile the desired state, both when it changes and whenever the
- *       partition reaches a state from which a previously requested change can be applied.</li>
- * </ul>
+ * <p>Self-transitions are always valid.
  */
 public final class MirrorPartitionFSM {
     private MirrorPartitionFSM() { }
 
     /**
-     * Checks whether a transition from {@code currentState} to {@code targetState} is valid.
+     * Checks whether a transition from {@code currentState} to {@code targetState} is valid. The coordinator enforces
+     * it when writing a transition (through {@link MirrorPartitionMetadata#applyStateTransition}), and the broker uses
+     * it to validate admin requests, so that they cannot drift apart.
      *
-     * <p>Self-transitions are always valid, and any state except {@code UNKNOWN} can transition to {@code FAILED}.
-     * A transition out of {@code FAILED} is only permitted to the recorded previous state, provided that the
-     * previous state is known.
+     * <p>Self-transitions are always valid because they are used when a new leader takes over a partition and needs to
+     * reassert the current state (write the state again with its leader epoch), to update mirror metadata without
+     * changing state (repeated failures, retry resets), to re-trigger side effects on the same leader (mirror config
+     * change that requires a reconnect) and for idempotence (resend after an ambiguous failure).
      *
-     * <p>Additionally, a partition in {@code FAILED} whose previous state was {@code MIRRORING} or {@code PAUSED}
-     * may transition directly to {@code STOPPING}, so it can be stopped without recovering to a state that may
-     * immediately fail again (e.g. when the source cluster is unreachable).
+     * <p>The previous state is needed because {@code FAILED} is a single state for failures in any other state,
+     * while the ways out of it depend on where the partition failed: recovery must resume the work that failed
+     * (e.g. alignment or stopping), and stopping depends on what there is to clean up ({@code STOPPING} after
+     * mirroring, {@code STOPPED} directly after alignment). Recording the previous state avoids one failed state
+     * per origin. It is ignored when the current state is not {@code FAILED}.
      *
      * <p>A partition in {@code LOG_ALIGNMENT}, or in {@code FAILED} whose previous state was {@code LOG_ALIGNMENT},
      * may transition directly to {@code STOPPED}, abandoning the alignment. Alignment needs the source cluster to
      * progress, and nothing has been mirrored since the last stop (no fetchers, no mirrored records, last mirror
      * epoch unchanged), so there is nothing to clean up. This way the partition can be stopped (and the mirror
-     * deleted) while the source cluster is unreachable.
-     *
-     * <p>Otherwise, a partition cannot transition directly to {@code STOPPED}; it must go through
-     * {@code STOPPING} first to ensure the cleanup sequence runs.
+     * deleted) while the source cluster is unreachable. Otherwise, a partition cannot transition directly to
+     * {@code STOPPED}; it must go through {@code STOPPING} first to ensure the cleanup sequence runs.
      *
      * @param previousState   the state recorded before entering {@code FAILED}.
      * @param currentState    the current state.
@@ -112,11 +107,14 @@ public final class MirrorPartitionFSM {
             if (targetState == previousState) {
                 return true;
             }
-            return (targetState == MirrorPartitionState.STOPPING
-                    && (previousState == MirrorPartitionState.MIRRORING
-                        || previousState == MirrorPartitionState.PAUSED))
-                    || (targetState == MirrorPartitionState.STOPPED
-                        && previousState == MirrorPartitionState.LOG_ALIGNMENT);
+            return switch (targetState) {
+                // Stop without recovering to a state that may fail again (e.g. the source is unreachable)
+                case STOPPING -> previousState == MirrorPartitionState.MIRRORING
+                        || previousState == MirrorPartitionState.PAUSED;
+                // Abandon the alignment, which has nothing to clean up
+                case STOPPED -> previousState == MirrorPartitionState.LOG_ALIGNMENT;
+                default -> false;
+            };
         }
 
         return switch (targetState) {
@@ -138,21 +136,22 @@ public final class MirrorPartitionFSM {
     }
 
     /**
-     * Returns the transition that moves a partition towards the desired state of its topic, or empty if there is none:
-     * the partition is already there, or it must first reach a state from which the desired one can be applied
-     * (e.g. a pause requested during {@code EPOCH_FENCING} waits for {@code MIRRORING}, and a resume requested
-     * during {@code FAILED} waits for the recovery to {@code PAUSED}). The returned transition is always valid and
-     * never a self-transition.
+     * Returns the transition that moves a partition towards the desired state of its topic, or empty if there is none.
+     * The broker leading the partition uses it to reconcile the desired state, both when it changes and whenever the
+     * partition reaches a state from which a previously requested change can be applied.
      *
-     * <ul>
-     *   <li>{@code STOPPED}: {@code STOPPING} to run the cleanup sequence, or {@code STOPPED} directly when there is
-     *       nothing to clean up (abandoning {@code LOG_ALIGNMENT}, also after failing in it), unless already
-     *       {@code STOPPING} or {@code STOPPED}.</li>
-     *   <li>{@code PAUSED}: {@code PAUSING} from {@code MIRRORING}.</li>
-     *   <li>{@code MIRRORING}: {@code MIRRORING} from {@code PAUSED} (resume), or {@code LOG_ALIGNMENT} from
-     *       {@code STOPPED} or {@code UNKNOWN} (start).</li>
-     *   <li>Any other desired state (e.g. {@code UNKNOWN} for a topic no longer associated with a mirror): none.</li>
-     * </ul>
+     * <p>The desired state is the intent of the last admin request on the topic (start, stop, pause or resume),
+     * recorded in the {@code __cluster_metadata} log by the controller, while the current state is where the partition
+     * is, recorded in the {@code __mirror_state} log by the coordinator. Both are needed because the same current state
+     * calls for a different step depending on the intent (e.g. {@code MIRRORING} moves to {@code PAUSING} for a pause,
+     * to {@code STOPPING} for a stop, and stays for a resume), and because a request cannot always be applied right
+     * away (transient states, failures): the desired state is the durable record of the intent, which reconciliation
+     * applies until the partition gets there.
+     *
+     * <p>Next state could be empty when the partition is already there, or it must first reach a state from which the
+     * desired one can be applied (e.g. a pause requested during {@code EPOCH_FENCING} waits for {@code MIRRORING}, and
+     * a resume requested during {@code FAILED} waits for the recovery to {@code PAUSED}). The returned transition is
+     * always valid and never a self-transition.
      *
      * @param previousState the state recorded before entering {@code FAILED}.
      * @param currentState  the current state.

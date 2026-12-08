@@ -62,7 +62,7 @@ class MirrorPartitionMetadataTest {
                                                 boolean nonRetryable,
                                                 short maxRetryAttempts) {
         return MirrorPartitionMetadata.applyStateTransition(current, MirrorPartitionState.FAILED, targetStateEpoch,
-                Optional.of(errorMessage), nonRetryable, false, maxRetryAttempts);
+                Optional.of(errorMessage), false, nonRetryable, maxRetryAttempts);
     }
 
     private static MirrorPartitionMetadata fail(MirrorPartitionMetadata current, int targetStateEpoch) {
@@ -510,7 +510,7 @@ class MirrorPartitionMetadataTest {
 
         // Fetch success while MIRRORING produces no state change, so the reset is explicit
         MirrorPartitionMetadata reset = MirrorPartitionMetadata.applyStateTransition(recovered,
-                MirrorPartitionState.MIRRORING, 3, Optional.empty(), false, true, MAX_RETRY_ATTEMPTS);
+                MirrorPartitionState.MIRRORING, 3, Optional.empty(), true, false, MAX_RETRY_ATTEMPTS);
 
         assertEquals(MirrorPartitionState.MIRRORING, reset.state());
         assertEquals((short) 0, reset.retryAttempt());
@@ -521,7 +521,7 @@ class MirrorPartitionMetadataTest {
                 .withRetryAttempt(MAX_RETRY_ATTEMPTS)
                 .build();
         MirrorPartitionMetadata manuallyRecovered = MirrorPartitionMetadata.applyStateTransition(exhausted,
-                MirrorPartitionState.MIRRORING, 2, Optional.empty(), false, true, MAX_RETRY_ATTEMPTS);
+                MirrorPartitionState.MIRRORING, 2, Optional.empty(), true, false, MAX_RETRY_ATTEMPTS);
 
         assertEquals(MirrorPartitionState.MIRRORING, manuallyRecovered.state());
         assertEquals((short) 0, manuallyRecovered.retryAttempt());
@@ -533,7 +533,7 @@ class MirrorPartitionMetadataTest {
     void testResetRetriesIsIgnoredWhenEnteringFailed() {
         MirrorPartitionMetadata failedAgain = MirrorPartitionMetadata.applyStateTransition(
                 fail(metadata(MirrorPartitionState.MIRRORING), 1), MirrorPartitionState.FAILED, 2,
-                Optional.of("Error"), false, true, MAX_RETRY_ATTEMPTS);
+                Optional.of("Error"), true, false, MAX_RETRY_ATTEMPTS);
 
         assertEquals((short) 2, failedAgain.retryAttempt());
         assertEquals(MirrorPartitionState.MIRRORING, failedAgain.previousState());
