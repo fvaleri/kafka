@@ -885,11 +885,14 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
     private void handleUleRecovery(String mirrorName, TopicPartition tp) {
         replicaManagerSupplier.get().waitForMirrorReplicaConvergence(tp)
                 .whenComplete((v, ex) -> {
-                    if (ex != null) {
-                        failPartition(mirrorName, tp, MirrorMetadataUtils.unwrapCompletionException(ex).getMessage());
-                    } else {
+                    if (ex == null) {
                         transitionTo(mirrorName, tp, MirrorPartitionState.MIRRORING);
+                        return;
                     }
+                    // A missing or offline log is not resolved by retrying, so the partition fails permanently
+                    Throwable cause = MirrorMetadataUtils.unwrapCompletionException(ex);
+                    transitionTo(mirrorName, Set.of(tp), MirrorPartitionState.FAILED, cause.getMessage(),
+                            cause instanceof KafkaStorageException);
                 });
     }
 
@@ -914,7 +917,12 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
             .thenCompose(v -> writePidResetRecord(mirrorName, tp))
             .thenAccept(v -> transitionTo(mirrorName, tp, MirrorPartitionState.STOPPED))
             .exceptionally(ex -> {
-                failPartition(mirrorName, tp, MirrorMetadataUtils.unwrapCompletionException(ex).getMessage());
+                // A missing log is not resolved by retrying, so the partition fails permanently. The log is checked
+                // rather than the error type, since a coordinator storage error on the last mirror epoch write is
+                // reported with the same type, and can be resolved when the coordinator moves
+                boolean logMissing = replicaManagerSupplier.get().getLog(tp).isEmpty();
+                transitionTo(mirrorName, Set.of(tp), MirrorPartitionState.FAILED,
+                        MirrorMetadataUtils.unwrapCompletionException(ex).getMessage(), logMissing);
                 return null;
             });
     }
@@ -1222,15 +1230,21 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
                         return CompletableFuture.<Void>completedFuture(null);
                     }
                     return coordSender.writeStates(mirrorName, writes).thenAccept(writeData -> {
+                        // A top-level error only concerns some partitions, since local and remote results are merged
                         if (writeData.errorCode() != Errors.NONE.code()) {
                             log.warn("Failed to write recover states for mirror {}: {}",
                                     mirrorName, Errors.forCode(writeData.errorCode()));
-                            return;
                         }
+                        // Accepted writes are installed in the cache, like any accepted transition, so that it does
+                        // not keep showing FAILED until the next read
                         writeData.topics().forEach(t -> t.partitions().forEach(p -> {
                             if (p.errorCode() != Errors.NONE.code()) {
                                 log.warn("Failed to write recover state for partition {}-{}: {}",
                                         t.topicName(), p.partitionIndex(), Errors.forCode(p.errorCode()));
+                            } else {
+                                mirrorCache.updatePartitionMetadata(
+                                        mirrorPartition(mirrorName, new TopicPartition(t.topicName(), p.partitionIndex())),
+                                        MirrorMetadataUtils.toPartitionMetadata(p));
                             }
                         }));
                     });

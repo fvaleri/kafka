@@ -24,6 +24,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.KafkaStorageException;
+import org.apache.kafka.common.errors.NotLeaderOrFollowerException;
 import org.apache.kafka.common.message.ReadMirrorStatesResponseData;
 import org.apache.kafka.common.message.WriteMirrorStatesResponseData;
 import org.apache.kafka.common.metadata.ConfigRecord;
@@ -43,6 +44,8 @@ import org.apache.kafka.image.MetadataImage;
 import org.apache.kafka.image.MetadataProvenance;
 import org.apache.kafka.metadata.MetadataCache;
 import org.apache.kafka.server.common.NodeToControllerChannelManager;
+import org.apache.kafka.server.mirror.MirrorPartition;
+import org.apache.kafka.server.mirror.MirrorPartitionMetadata;
 import org.apache.kafka.server.mirror.MirrorPartitionState;
 import org.apache.kafka.storage.internals.log.UnifiedLog;
 
@@ -64,6 +67,7 @@ import scala.Option;
 
 import static org.apache.kafka.common.internals.Topic.MIRROR_STATE_TOPIC_NAME;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -92,6 +96,7 @@ public class MirrorMetadataManagerTest {
     private final ReplicaManager replicaManager = mock(ReplicaManager.class);
     private final MirrorFetcherManager fetcherManager = mock(MirrorFetcherManager.class);
     private final Metrics metrics = new Metrics();
+    private final MirrorMetadataCache mirrorCache = MirrorMetadataCache.empty();
     private MirrorMetadataManager manager;
     private MetadataImage image = MetadataImage.EMPTY;
 
@@ -113,7 +118,7 @@ public class MirrorMetadataManagerTest {
         when(metadataCache.getTopicId(TOPIC)).thenReturn(TOPIC_ID);
 
         manager = new MirrorMetadataManager("dst-cluster", config, mock(NodeToControllerChannelManager.class),
-                () -> replicaManager, metadataCache, MirrorMetadataCache.empty(), metrics, Time.SYSTEM);
+                () -> replicaManager, metadataCache, mirrorCache, metrics, Time.SYSTEM);
     }
 
     /**
@@ -200,7 +205,7 @@ public class MirrorMetadataManagerTest {
     }
 
     @Test
-    public void testUleRecoveryFailureFailsThePartition() throws Exception {
+    public void testUleRecoveryWithoutLogFailsThePartitionPermanently() throws Exception {
         startup(MirrorPartitionState.MIRRORING);
         when(replicaManager.waitForMirrorReplicaConvergence(TP))
                 .thenReturn(CompletableFuture.failedFuture(new KafkaStorageException("Log is not available")));
@@ -208,15 +213,57 @@ public class MirrorMetadataManagerTest {
         manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.ULE_RECOVERY, null, false);
         coordinator.nextWrite().accept(MirrorPartitionState.ULE_RECOVERY, 7, MirrorPartitionState.UNKNOWN, (short) 0);
 
-        // The partition fails, so that the automatic retry runs the recovery again
+        // A missing log is not resolved by retrying, so the failure is non-retryable
         PendingWrite failedWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.FAILED, failedWrite.write().state());
         assertEquals("Log is not available", failedWrite.write().errorMessage());
         assertEquals(7, failedWrite.write().stateEpoch());
+        assertTrue(failedWrite.write().nonRetryable());
     }
 
     @Test
-    public void testStopWithoutLogFailsThePartition() throws Exception {
+    public void testUleRecoveryFailureFailsThePartitionWithRetry() throws Exception {
+        startup(MirrorPartitionState.MIRRORING);
+        when(replicaManager.waitForMirrorReplicaConvergence(TP))
+                .thenReturn(CompletableFuture.failedFuture(new NotLeaderOrFollowerException("Leadership moved")));
+
+        manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.ULE_RECOVERY, null, false);
+        coordinator.nextWrite().accept(MirrorPartitionState.ULE_RECOVERY, 7, MirrorPartitionState.UNKNOWN, (short) 0);
+
+        // Other failures are retryable, so that the automatic retry runs the recovery again
+        PendingWrite failedWrite = coordinator.nextWrite();
+        assertEquals(MirrorPartitionState.FAILED, failedWrite.write().state());
+        assertEquals("Leadership moved", failedWrite.write().errorMessage());
+        assertFalse(failedWrite.write().nonRetryable());
+    }
+
+    @Test
+    public void testRecoveredPartitionIsInstalledInCache() throws Exception {
+        startup(MirrorPartitionState.MIRRORING);
+        // A non-retryable failure, so that no automatic retry runs
+        manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.FAILED, "fatal", true);
+        coordinator.nextWrite().accept(MirrorPartitionState.FAILED, 7, MirrorPartitionState.MIRRORING,
+                MirrorPartitionMetadata.NON_RETRYABLE_ERROR);
+
+        CompletableFuture<Void> recovery = manager.recoverFailedPartitions(MIRROR, Set.of(TOPIC));
+        coordinator.nextRead().complete(readResult(MirrorPartitionState.FAILED, 7, MirrorPartitionState.MIRRORING));
+        PendingWrite recoveryWrite = coordinator.nextWrite();
+        assertEquals(MirrorPartitionState.MIRRORING, recoveryWrite.write().state());
+        assertEquals(7, recoveryWrite.write().stateEpoch());
+        recoveryWrite.accept(MirrorPartitionState.MIRRORING, 8, MirrorPartitionState.UNKNOWN, (short) 0);
+        recovery.get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+
+        // The accepted write is installed in the cache, without running the state action
+        MirrorPartitionMetadata cached = mirrorCache.getPartitionMetadata(new MirrorPartition(MIRROR, TOPIC_ID, 0));
+        assertEquals(MirrorPartitionState.MIRRORING, cached.state());
+        assertEquals(8, cached.stateEpoch());
+        assertEquals((short) 0, cached.retryAttempt());
+        assertTrue(coordinator.writes.isEmpty(), "Unexpected writes: " + coordinator.writes);
+        verify(replicaManager, times(1)).maybeCreateMirrorFetchers(eq(MIRROR), anySet());
+    }
+
+    @Test
+    public void testStopWithoutLogFailsThePartitionPermanently() throws Exception {
         startup(MirrorPartitionState.MIRRORING);
         when(replicaManager.getLog(TP)).thenReturn(Option.empty());
 
@@ -224,12 +271,32 @@ public class MirrorMetadataManagerTest {
         coordinator.nextRead().complete(readResult(MirrorPartitionState.MIRRORING, 6, MirrorPartitionState.UNKNOWN));
         coordinator.nextWrite().accept(MirrorPartitionState.STOPPING, 7, MirrorPartitionState.UNKNOWN, (short) 0);
 
-        // The partition fails before the last mirror epoch is written, so that the automatic retry resumes the stop
+        // The partition fails before the last mirror epoch is written, and a missing log is not resolved by retrying
         PendingWrite failedWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.FAILED, failedWrite.write().state());
         assertEquals("Log of partition " + TP + " is not available", failedWrite.write().errorMessage());
         assertEquals(7, failedWrite.write().stateEpoch());
+        assertTrue(failedWrite.write().nonRetryable());
         verify(fetcherManager, times(1)).removeFetcherForPartitions(any());
+    }
+
+    @Test
+    public void testStopCoordinatorStorageErrorFailsThePartitionWithRetry() throws Exception {
+        startup(MirrorPartitionState.MIRRORING);
+
+        publish(desiredStateRecord(MirrorPartitionState.STOPPED));
+        coordinator.nextRead().complete(readResult(MirrorPartitionState.MIRRORING, 6, MirrorPartitionState.UNKNOWN));
+        coordinator.nextWrite().accept(MirrorPartitionState.STOPPING, 7, MirrorPartitionState.UNKNOWN, (short) 0);
+
+        // The coordinator fails the last mirror epoch write with a storage error, while the partition log is available
+        PendingWrite lastMirrorWrite = coordinator.nextWrite();
+        assertNull(lastMirrorWrite.write().state());
+        lastMirrorWrite.reject(Errors.KAFKA_STORAGE_ERROR);
+
+        // The failure is retryable, so that the automatic retry resumes the stop
+        PendingWrite failedWrite = coordinator.nextWrite();
+        assertEquals(MirrorPartitionState.FAILED, failedWrite.write().state());
+        assertFalse(failedWrite.write().nonRetryable());
     }
 
     @Test
