@@ -133,7 +133,7 @@ public class MirrorMetadataManagerTest {
         coordinator.nextRead().complete(readResult(state, 5, MirrorPartitionState.UNKNOWN));
         PendingWrite reassert = coordinator.nextWrite();
         assertEquals(state, reassert.write().state());
-        reassert.accept(state, 6, MirrorPartitionState.UNKNOWN, (short) 0);
+        reassert.accept(6, (short) 0);
         verify(replicaManager, times(state == MirrorPartitionState.MIRRORING ? 1 : 0))
                 .maybeCreateMirrorFetchers(eq(MIRROR), anySet());
         assertTrue(coordinator.writes.isEmpty(), "Unexpected writes: " + coordinator.writes);
@@ -166,11 +166,11 @@ public class MirrorMetadataManagerTest {
         startup(MirrorPartitionState.MIRRORING);
 
         manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.FAILED, "Fetch failed", false);
-        coordinator.nextWrite().accept(MirrorPartitionState.FAILED, 7, MirrorPartitionState.MIRRORING, (short) 1);
+        coordinator.nextWrite().accept(7, (short) 1);
 
         PendingWrite retryWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.MIRRORING, retryWrite.write().state());
-        retryWrite.accept(MirrorPartitionState.MIRRORING, 8, MirrorPartitionState.MIRRORING, (short) 1);
+        retryWrite.accept(8, (short) 1);
 
         assertTrue(coordinator.writes.isEmpty(), "Unexpected writes: " + coordinator.writes);
         verify(fetcherManager, never()).removeFetcherForPartitions(any());
@@ -186,7 +186,7 @@ public class MirrorMetadataManagerTest {
         manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.ULE_RECOVERY, null, false);
         PendingWrite uleWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.ULE_RECOVERY, uleWrite.write().state());
-        uleWrite.accept(MirrorPartitionState.ULE_RECOVERY, 7, MirrorPartitionState.UNKNOWN, (short) 0);
+        uleWrite.accept(7, (short) 0);
 
         // There is no transition from ULE_RECOVERY to STOPPING, so the stop is not written yet
         publish(desiredStateRecord(MirrorPartitionState.STOPPED));
@@ -197,7 +197,7 @@ public class MirrorMetadataManagerTest {
         convergence.complete(null);
         PendingWrite mirroringWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.MIRRORING, mirroringWrite.write().state());
-        mirroringWrite.accept(MirrorPartitionState.MIRRORING, 8, MirrorPartitionState.UNKNOWN, (short) 0);
+        mirroringWrite.accept(8, (short) 0);
         PendingWrite stopWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.STOPPING, stopWrite.write().state());
         assertEquals(8, stopWrite.write().stateEpoch());
@@ -211,7 +211,7 @@ public class MirrorMetadataManagerTest {
                 .thenReturn(CompletableFuture.failedFuture(new KafkaStorageException("Log is not available")));
 
         manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.ULE_RECOVERY, null, false);
-        coordinator.nextWrite().accept(MirrorPartitionState.ULE_RECOVERY, 7, MirrorPartitionState.UNKNOWN, (short) 0);
+        coordinator.nextWrite().accept(7, (short) 0);
 
         // A missing log is not resolved by retrying, so the failure is non-retryable
         PendingWrite failedWrite = coordinator.nextWrite();
@@ -228,7 +228,7 @@ public class MirrorMetadataManagerTest {
                 .thenReturn(CompletableFuture.failedFuture(new NotLeaderOrFollowerException("Leadership moved")));
 
         manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.ULE_RECOVERY, null, false);
-        coordinator.nextWrite().accept(MirrorPartitionState.ULE_RECOVERY, 7, MirrorPartitionState.UNKNOWN, (short) 0);
+        coordinator.nextWrite().accept(7, (short) 0);
 
         // Other failures are retryable, so that the automatic retry runs the recovery again
         PendingWrite failedWrite = coordinator.nextWrite();
@@ -242,24 +242,56 @@ public class MirrorMetadataManagerTest {
         startup(MirrorPartitionState.MIRRORING);
         // A non-retryable failure, so that no automatic retry runs
         manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.FAILED, "Fatal", true);
-        coordinator.nextWrite().accept(MirrorPartitionState.FAILED, 7, MirrorPartitionState.MIRRORING,
-                MirrorPartitionMetadata.NON_RETRYABLE_ERROR);
+        coordinator.nextWrite().accept(7, MirrorPartitionMetadata.NON_RETRYABLE_ERROR);
 
         CompletableFuture<Void> recovery = manager.recoverFailedPartitions(MIRROR, Set.of(TOPIC));
         coordinator.nextRead().complete(readResult(MirrorPartitionState.FAILED, 7, MirrorPartitionState.MIRRORING));
         PendingWrite recoveryWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.MIRRORING, recoveryWrite.write().state());
         assertEquals(7, recoveryWrite.write().stateEpoch());
-        recoveryWrite.accept(MirrorPartitionState.MIRRORING, 8, MirrorPartitionState.UNKNOWN, (short) 0);
+        recoveryWrite.accept(8, (short) 0);
         recovery.get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
 
         // The accepted write is installed in the cache, without running the state action
-        MirrorPartitionMetadata cached = mirrorCache.getPartitionMetadata(new MirrorPartition(MIRROR, TOPIC_ID, 0));
+        MirrorPartitionMetadata cached = mirrorCache.getMetadata(new MirrorPartition(MIRROR, TOPIC_ID, 0));
         assertEquals(MirrorPartitionState.MIRRORING, cached.state());
         assertEquals(8, cached.stateEpoch());
         assertEquals((short) 0, cached.retryAttempt());
         assertTrue(coordinator.writes.isEmpty(), "Unexpected writes: " + coordinator.writes);
         verify(replicaManager, times(1)).maybeCreateMirrorFetchers(eq(MIRROR), anySet());
+    }
+
+    @Test
+    public void testAcceptedWriteIsComputedWithTheCoordinatorRetryCount() throws Exception {
+        startup(MirrorPartitionState.MIRRORING);
+
+        manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.FAILED, "Fetch failed", false);
+        coordinator.nextWrite().accept(7, (short) 5);
+
+        // The metadata is computed from the write and the cached metadata, with the retry count of the coordinator,
+        // which caps it with its own config
+        MirrorPartitionMetadata cached = mirrorCache.getMetadata(new MirrorPartition(MIRROR, TOPIC_ID, 0));
+        assertEquals(MirrorPartitionState.FAILED, cached.state());
+        assertEquals(7, cached.stateEpoch());
+        assertEquals(MirrorPartitionState.MIRRORING, cached.previousState());
+        assertEquals(Optional.of("Fetch failed"), cached.errorMessage());
+        assertEquals((short) 5, cached.retryAttempt());
+    }
+
+    @Test
+    public void testAcceptedWriteWithUnexpectedStateEpochReadsThePartition() throws Exception {
+        startup(MirrorPartitionState.MIRRORING);
+
+        // The write is based on state epoch 6, but accepted at state epoch 9, so its metadata cannot be computed
+        manager.transitionTo(MIRROR, Set.of(TP), MirrorPartitionState.FAILED, "Fetch failed", false);
+        coordinator.nextWrite().accept(9, (short) 1);
+        assertEquals(6, mirrorCache.getMetadata(new MirrorPartition(MIRROR, TOPIC_ID, 0)).stateEpoch());
+
+        // The partition is read, and the action runs since it is still in the accepted state
+        coordinator.nextRead().complete(readResult(MirrorPartitionState.FAILED, 9, MirrorPartitionState.MIRRORING));
+        PendingWrite retryWrite = coordinator.nextWrite();
+        assertEquals(MirrorPartitionState.MIRRORING, retryWrite.write().state());
+        assertEquals(9, retryWrite.write().stateEpoch());
     }
 
     @Test
@@ -269,7 +301,7 @@ public class MirrorMetadataManagerTest {
 
         publish(desiredStateRecord(MirrorPartitionState.STOPPED));
         coordinator.nextRead().complete(readResult(MirrorPartitionState.MIRRORING, 6, MirrorPartitionState.UNKNOWN));
-        coordinator.nextWrite().accept(MirrorPartitionState.STOPPING, 7, MirrorPartitionState.UNKNOWN, (short) 0);
+        coordinator.nextWrite().accept(7, (short) 0);
 
         // The partition fails before the last mirror epoch is written, and a missing log is not resolved by retrying
         PendingWrite failedWrite = coordinator.nextWrite();
@@ -286,7 +318,7 @@ public class MirrorMetadataManagerTest {
 
         publish(desiredStateRecord(MirrorPartitionState.STOPPED));
         coordinator.nextRead().complete(readResult(MirrorPartitionState.MIRRORING, 6, MirrorPartitionState.UNKNOWN));
-        coordinator.nextWrite().accept(MirrorPartitionState.STOPPING, 7, MirrorPartitionState.UNKNOWN, (short) 0);
+        coordinator.nextWrite().accept(7, (short) 0);
 
         // The coordinator fails the last mirror epoch write with a storage error, while the partition log is available
         PendingWrite lastMirrorWrite = coordinator.nextWrite();
@@ -312,7 +344,7 @@ public class MirrorMetadataManagerTest {
         assertEquals(MirrorPartitionState.FAILED, retryWrite.write().state());
         assertEquals("Fetch failed", retryWrite.write().errorMessage());
         assertEquals(6, retryWrite.write().stateEpoch());
-        retryWrite.accept(MirrorPartitionState.FAILED, 7, MirrorPartitionState.MIRRORING, (short) 1);
+        retryWrite.accept(7, (short) 1);
 
         // The FAILED action schedules the automatic recovery
         assertEquals(MirrorPartitionState.MIRRORING, coordinator.nextWrite().write().state());
@@ -341,10 +373,10 @@ public class MirrorMetadataManagerTest {
         // Pause the partition: PAUSING removes the fetchers and writes PAUSED
         publish(desiredStateRecord(MirrorPartitionState.PAUSED));
         coordinator.nextRead().complete(readResult(MirrorPartitionState.MIRRORING, 6, MirrorPartitionState.UNKNOWN));
-        coordinator.nextWrite().accept(MirrorPartitionState.PAUSING, 7, MirrorPartitionState.UNKNOWN, (short) 0);
+        coordinator.nextWrite().accept(7, (short) 0);
         PendingWrite pausedWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.PAUSED, pausedWrite.write().state());
-        pausedWrite.accept(MirrorPartitionState.PAUSED, 8, MirrorPartitionState.UNKNOWN, (short) 0);
+        pausedWrite.accept(8, (short) 0);
 
         // The resume write fails with a non-fencing error, which fails the partition with a retryable error
         publish(desiredStateRecord(MirrorPartitionState.MIRRORING));
@@ -354,12 +386,12 @@ public class MirrorMetadataManagerTest {
         resumeWrite.reject(Errors.NOT_COORDINATOR);
         PendingWrite failedWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.FAILED, failedWrite.write().state());
-        failedWrite.accept(MirrorPartitionState.FAILED, 9, MirrorPartitionState.PAUSED, (short) 1);
+        failedWrite.accept(9, (short) 1);
 
         // There is no transition from FAILED to MIRRORING here, so the automatic retry recovers to PAUSED
         PendingWrite retryWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.PAUSED, retryWrite.write().state());
-        retryWrite.accept(MirrorPartitionState.PAUSED, 10, MirrorPartitionState.PAUSED, (short) 1);
+        retryWrite.accept(10, (short) 1);
 
         // Entering PAUSED applies the resume that the failure dropped
         PendingWrite resumedWrite = coordinator.nextWrite();
@@ -367,7 +399,7 @@ public class MirrorMetadataManagerTest {
         assertEquals(10, resumedWrite.write().stateEpoch());
 
         // Entering MIRRORING starts the fetchers again
-        resumedWrite.accept(MirrorPartitionState.MIRRORING, 11, MirrorPartitionState.UNKNOWN, (short) 0);
+        resumedWrite.accept(11, (short) 0);
         verify(replicaManager, times(2)).maybeCreateMirrorFetchers(eq(MIRROR), anySet());
     }
 
@@ -383,12 +415,12 @@ public class MirrorMetadataManagerTest {
         startWrite.reject(Errors.NOT_COORDINATOR);
         PendingWrite failedWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.FAILED, failedWrite.write().state());
-        failedWrite.accept(MirrorPartitionState.FAILED, 7, MirrorPartitionState.STOPPED, (short) 1);
+        failedWrite.accept(7, (short) 1);
 
         // There is no transition from FAILED to LOG_ALIGNMENT here, so the automatic retry recovers to STOPPED
         PendingWrite retryWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.STOPPED, retryWrite.write().state());
-        retryWrite.accept(MirrorPartitionState.STOPPED, 8, MirrorPartitionState.STOPPED, (short) 1);
+        retryWrite.accept(8, (short) 1);
 
         // Entering STOPPED applies the start that the failure dropped
         PendingWrite restartWrite = coordinator.nextWrite();
@@ -416,13 +448,13 @@ public class MirrorMetadataManagerTest {
         // The coordinator fences STOPPING, whose refresh read is held, and accepts FAILED, which schedules a retry
         stopWrite.reject(Errors.FENCED_STATE_EPOCH);
         CompletableFuture<ReadMirrorStatesResponseData> refreshRead = coordinator.nextRead();
-        failedWrite.accept(MirrorPartitionState.FAILED, 7, MirrorPartitionState.MIRRORING, (short) 1);
+        failedWrite.accept(7, (short) 1);
 
         // The automatic retry honors the desired state, instead of recovering to MIRRORING
         PendingWrite retryWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.STOPPING, retryWrite.write().state());
         assertEquals(7, retryWrite.write().stateEpoch());
-        retryWrite.accept(MirrorPartitionState.STOPPING, 8, MirrorPartitionState.UNKNOWN, (short) 0);
+        retryWrite.accept(8, (short) 0);
 
         // The STOPPING action runs, starting with the last mirror epoch write, which is left pending
         PendingWrite lastMirrorWrite = coordinator.nextWrite();
@@ -455,19 +487,19 @@ public class MirrorMetadataManagerTest {
         // The coordinator fences PAUSING, whose refresh read is held, and accepts FAILED, which schedules a retry
         pauseWrite.reject(Errors.FENCED_STATE_EPOCH);
         CompletableFuture<ReadMirrorStatesResponseData> refreshRead = coordinator.nextRead();
-        failedWrite.accept(MirrorPartitionState.FAILED, 7, MirrorPartitionState.MIRRORING, (short) 1);
+        failedWrite.accept(7, (short) 1);
 
         // There is no transition from FAILED to PAUSING, so the automatic retry recovers to MIRRORING
         PendingWrite retryWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.MIRRORING, retryWrite.write().state());
         assertEquals(7, retryWrite.write().stateEpoch());
-        retryWrite.accept(MirrorPartitionState.MIRRORING, 8, MirrorPartitionState.MIRRORING, (short) 1);
+        retryWrite.accept(8, (short) 1);
 
         // Entering MIRRORING applies the pause instead of starting the fetchers
         PendingWrite resumedPauseWrite = coordinator.nextWrite();
         assertEquals(MirrorPartitionState.PAUSING, resumedPauseWrite.write().state());
         assertEquals(8, resumedPauseWrite.write().stateEpoch());
-        resumedPauseWrite.accept(MirrorPartitionState.PAUSING, 9, MirrorPartitionState.UNKNOWN, (short) 0);
+        resumedPauseWrite.accept(9, (short) 0);
 
         // The PAUSING action removes the fetchers and requests PAUSED, which is left pending
         PendingWrite pausedWrite = coordinator.nextWrite();
@@ -514,12 +546,11 @@ public class MirrorMetadataManagerTest {
     }
 
     private record PendingWrite(MirrorStateWrite write, CompletableFuture<WriteMirrorStatesResponseData> future) {
-        void accept(MirrorPartitionState state, int stateEpoch, MirrorPartitionState previousState, short retryAttempt) {
+        /** Accepts the write: the coordinator only returns the new state epoch and the retry count. */
+        void accept(int stateEpoch, short retryAttempt) {
             complete(new WriteMirrorStatesResponseData.PartitionResult()
                     .setPartitionIndex(write.partition())
-                    .setState(state.value())
                     .setStateEpoch(stateEpoch)
-                    .setPreviousState(previousState.value())
                     .setRetryAttempt(retryAttempt));
         }
 

@@ -21,7 +21,6 @@ import kafka.server.mirror.MirrorSourceSyncer.SourceTopicMetadata;
 
 import org.apache.kafka.clients.admin.ClusterMirrorDescription;
 import org.apache.kafka.clients.admin.ClusterMirrorListing;
-import org.apache.kafka.common.LastMirror;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.message.ReadMirrorStatesResponseData;
@@ -34,7 +33,6 @@ import org.apache.kafka.image.MetadataImage;
 import org.apache.kafka.image.TopicImage;
 import org.apache.kafka.metadata.MetadataCache;
 import org.apache.kafka.server.mirror.MirrorPartition;
-import org.apache.kafka.server.mirror.MirrorPartitionMetadata;
 import org.apache.kafka.server.mirror.MirrorPartitionState;
 import org.apache.kafka.server.util.KafkaScheduler;
 
@@ -90,8 +88,8 @@ public final class MirrorMetadataUtils {
      * @param topic         the topic name.
      * @param partition     the partition index.
      */
-    public static MirrorPartition mirrorPartition(MetadataCache metadataCache, String mirrorName, String topic,
-                                                  int partition) {
+    public static MirrorPartition mirrorPartition(MetadataCache metadataCache, String mirrorName,
+                                                  String topic, int partition) {
         return new MirrorPartition(mirrorName, metadataCache.getTopicId(topic), partition);
     }
 
@@ -345,38 +343,6 @@ public final class MirrorMetadataUtils {
                         + " mirroring from this cluster (" + clusterId + ") have not stopped for partition " + tp);
             }
         }
-    }
-
-    /**
-     * Builds the partition metadata returned by the coordinator for a read.
-     *
-     * @param result the read result of a partition.
-     */
-    public static MirrorPartitionMetadata toPartitionMetadata(ReadMirrorStatesResponseData.PartitionResult result) {
-        return new MirrorPartitionMetadata.Builder()
-                .withState(MirrorPartitionState.fromValue(result.state()))
-                .withStateEpoch(result.stateEpoch())
-                .withLastMirror(new LastMirror(result.lastMirrorOffset(), result.lastMirrorEpoch()))
-                .withErrorMessage(Optional.ofNullable(result.stateErrorMessage()))
-                .withRetryAttempt(result.retryAttempt())
-                .withPreviousState(MirrorPartitionState.fromValue(result.previousState()))
-                .build();
-    }
-
-    /**
-     * Builds the partition metadata returned by the coordinator for an accepted write.
-     *
-     * @param result the write result of a partition.
-     */
-    public static MirrorPartitionMetadata toPartitionMetadata(WriteMirrorStatesResponseData.PartitionResult result) {
-        return new MirrorPartitionMetadata.Builder()
-                .withState(MirrorPartitionState.fromValue(result.state()))
-                .withStateEpoch(result.stateEpoch())
-                .withLastMirror(new LastMirror(result.lastMirrorOffset(), result.lastMirrorEpoch()))
-                .withErrorMessage(Optional.ofNullable(result.stateErrorMessage()))
-                .withRetryAttempt(result.retryAttempt())
-                .withPreviousState(MirrorPartitionState.fromValue(result.previousState()))
-                .build();
     }
 
     /**

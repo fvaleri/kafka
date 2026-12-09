@@ -447,14 +447,12 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
                             if (pwr != null) {
                                 pr.setErrorCode(pwr.error().code());
                                 MirrorPartitionMetadata metadata = pwr.metadata();
+                                // The broker computes the rest of the metadata from the request and its cached
+                                // metadata at the previous state epoch, except the retry count, which depends on the
+                                // coordinator config
                                 if (metadata != null) {
-                                    pr.setState(metadata.state().value())
-                                        .setStateEpoch(metadata.stateEpoch())
-                                        .setLastMirrorEpoch(metadata.lastMirror().epoch())
-                                        .setLastMirrorOffset(metadata.lastMirror().offset())
-                                        .setRetryAttempt(metadata.retryAttempt())
-                                        .setPreviousState(metadata.previousState().value())
-                                        .setStateErrorMessage(metadata.errorMessage().orElse(null));
+                                    pr.setStateEpoch(metadata.stateEpoch())
+                                        .setRetryAttempt(metadata.retryAttempt());
                                 }
                             }
                             partitionResults.add(pr);

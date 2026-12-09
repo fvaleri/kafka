@@ -29,14 +29,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /**
  * Broker-side copy of mirror partition state, plus the source cluster leader of each mirrored partition.
- *
- * <p>The mirror coordinator owns the partition state, but the produce and fetch paths need it synchronously on every
- * request, which a coordinator round trip cannot provide. The copy is filled from coordinator reads and accepted
- * writes. Updates carrying an older state epoch than the cached entry are ignored, so late completions never
- * overwrite newer state.
  */
 public class MirrorMetadataCache {
     private static final Logger LOG = LoggerFactory.getLogger(MirrorMetadataCache.class);
@@ -50,36 +46,42 @@ public class MirrorMetadataCache {
     }
 
     /**
-     * Installs partition metadata returned by the coordinator, from a read or an accepted write. This is the only way
-     * partition state enters the cache. Ignored unless its state epoch is newer than the cached one.
+     * Updates partition metadata atomically, ignored unless its state epoch is newer than the cached one.
      *
-     * @param mp       the mirror partition.
-     * @param metadata the metadata returned by the coordinator.
+     * @param mp     the mirror partition.
+     * @param update computes the new metadata from the cached one, or returns empty to leave it unchanged.
+     * @return whether the metadata changed.
      */
-    public void updatePartitionMetadata(MirrorPartition mp, MirrorPartitionMetadata metadata) {
+    public boolean updateMetadata(MirrorPartition mp,
+                                  Function<MirrorPartitionMetadata, Optional<MirrorPartitionMetadata>> update) {
+        boolean[] updated = {false};
         mirrorPartitions.compute(mp, (key, existing) -> {
-            if (existing != null && existing.stateEpoch() >= metadata.stateEpoch()) {
-                if (existing.stateEpoch() > metadata.stateEpoch()) {
+            Optional<MirrorPartitionMetadata> metadata = update.apply(MirrorPartitionMetadata.orEmpty(existing));
+            if (metadata.isEmpty()) {
+                return existing;
+            }
+            if (existing != null && existing.stateEpoch() >= metadata.get().stateEpoch()) {
+                if (existing.stateEpoch() > metadata.get().stateEpoch()) {
                     LOG.debug("Skipping stale metadata update for {}: existing stateEpoch {} > incoming {}",
-                            mp, existing.stateEpoch(), metadata.stateEpoch());
+                            mp, existing.stateEpoch(), metadata.get().stateEpoch());
                 }
                 return existing;
             }
-            return metadata;
+            updated[0] = true;
+            return metadata.get();
         });
+        return updated[0];
     }
 
     /**
      * Runs an action only if the partition is in the expected state, atomically with respect to its state updates.
-     * The action runs under the partition's map lock, so it must be short and must not access the same partition in
-     * this cache, directly or through callbacks.
      *
      * @param mp            the mirror partition.
      * @param expectedState the state the partition must be in.
      * @param action        the action to run.
      * @return {@code true} if the action ran, {@code false} otherwise.
      */
-    public boolean runIfInState(MirrorPartition mp, MirrorPartitionState expectedState, Runnable action) {
+    public boolean runWhileInState(MirrorPartition mp, MirrorPartitionState expectedState, Runnable action) {
         boolean[] ran = {false};
         mirrorPartitions.computeIfPresent(mp, (key, existing) -> {
             if (existing.state() == expectedState) {
@@ -91,23 +93,23 @@ public class MirrorMetadataCache {
         return ran[0];
     }
 
-    public Set<MirrorPartition> getMirrorPartitions() {
+    public Set<MirrorPartition> getPartitions() {
         return mirrorPartitions.keySet();
     }
 
-    public MirrorPartitionMetadata getPartitionMetadata(MirrorPartition mp) {
+    public MirrorPartitionMetadata getMetadata(MirrorPartition mp) {
         return MirrorPartitionMetadata.orEmpty(mirrorPartitions.get(mp));
     }
 
-    public void removePartitionMetadata(MirrorPartition mp) {
+    public void removeMetadata(MirrorPartition mp) {
         mirrorPartitions.remove(mp);
     }
 
-    public void removeMirrorPartitions(String mirrorName) {
+    public void removeMetadata(String mirrorName) {
         mirrorPartitions.keySet().removeIf(key -> key.mirrorName().equals(mirrorName));
     }
 
-    public Optional<SourceClusterLeader> getSourceClusterLeader(String mirrorName, TopicPartition tp) {
+    public Optional<SourceClusterLeader> getSourceLeader(String mirrorName, TopicPartition tp) {
         var partitionLeaders = sourceLeaders.get(mirrorName);
         if (partitionLeaders != null) {
             SourceClusterLeader leader = partitionLeaders.get(tp);
@@ -118,11 +120,11 @@ public class MirrorMetadataCache {
         return Optional.empty();
     }
 
-    public void updateSourceClusterLeader(String mirrorName, TopicPartition tp, SourceClusterLeader leader) {
+    public void updateSourceLeader(String mirrorName, TopicPartition tp, SourceClusterLeader leader) {
         sourceLeaders.computeIfAbsent(mirrorName, k -> new ConcurrentHashMap<>()).put(tp, leader);
     }
 
-    public void removeSourceClusterLeaders(String mirrorName) {
+    public void removeSourceLeaders(String mirrorName) {
         sourceLeaders.remove(mirrorName);
     }
 

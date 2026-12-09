@@ -50,6 +50,7 @@ import org.apache.kafka.coordinator.mirror.MetadataManagerBridge.CoordinatorWrit
 import org.apache.kafka.image.MetadataImage;
 import org.apache.kafka.metadata.MetadataCache;
 import org.apache.kafka.server.mirror.MirrorPartition;
+import org.apache.kafka.server.mirror.MirrorPartitionMetadata;
 import org.apache.kafka.server.mirror.MirrorPartitionState;
 import org.apache.kafka.server.util.InterBrokerSendThread;
 import org.apache.kafka.server.util.RequestAndCompletionHandler;
@@ -182,8 +183,8 @@ class MirrorCoordinatorSender {
     // ===== ROUTED OPERATIONS ========================================================================================
 
     /**
-     * Reads mirror partition states from the coordinators hosting them, local or remote, which also installs the
-     * read states in the cache. Failures are reported as error codes, never as exceptions: a failed request sets the
+     * Reads mirror partition states from the coordinators hosting them, local or remote, and installs the read states
+     * in the cache before the returned future completes. Failures are reported as error codes, never as exceptions: a failed request sets the
      * top-level error, and its partitions are missing from the response, as are partitions whose coordinator is not
      * available. Callers should treat a requested partition without a result as not read.
      */
@@ -202,14 +203,19 @@ class MirrorCoordinatorSender {
                 ? CompletableFuture.completedFuture(new ReadMirrorStatesResponseData())
                 : readStatesFromRemoteCoordinators(mirrorName, remotePartitions)
                         .handle((res, ex) -> ex != null ? readFailureResponse(ex) : res.data());
-        return localFuture.thenCombine(remoteFuture, MirrorCoordinatorSender::mergeReadResponses);
+        return localFuture.thenCombine(remoteFuture, MirrorCoordinatorSender::mergeReadResponses)
+                .thenApply(data -> {
+                    updateCache(mirrorName, data);
+                    return data;
+                });
     }
 
     /**
      * Writes mirror partition states to the coordinators hosting them, local or remote. Failures are reported as
      * error codes, never as exceptions: a failed request sets the top-level error, and its partitions are missing
      * from the response, as are partitions whose coordinator is not available. Callers should treat a requested
-     * partition without a result as not written.
+     * partition without a result as not written. The metadata of the accepted writes is installed in the cache before
+     * the returned future completes, when it can be computed.
      */
     CompletableFuture<WriteMirrorStatesResponseData> writeStates(String mirrorName,
                                                                  Map<String, Set<MirrorStateWrite>> stateWrites) {
@@ -227,7 +233,11 @@ class MirrorCoordinatorSender {
                 ? CompletableFuture.completedFuture(new WriteMirrorStatesResponseData())
                 : writeStatesToRemoteCoordinators(mirrorName, remoteWrites)
                         .handle((res, ex) -> ex != null ? writeFailureResponse(ex) : res.data());
-        return localFuture.thenCombine(remoteFuture, MirrorCoordinatorSender::mergeWriteResponses);
+        return localFuture.thenCombine(remoteFuture, MirrorCoordinatorSender::mergeWriteResponses)
+                .thenApply(data -> {
+                    updateCache(mirrorName, stateWrites, data);
+                    return data;
+                });
     }
 
     private static ReadMirrorStatesResponseData readFailureResponse(Throwable ex) {
@@ -303,12 +313,84 @@ class MirrorCoordinatorSender {
         return merged;
     }
 
-    /** Installs the partition states read from a coordinator in the cache. */
+    /** Updates the local cache with the metadata read from a coordinator in the cache. */
     private void updateCache(String mirrorName, ReadMirrorStatesResponseData data) {
-        data.topics().forEach(topic -> topic.partitions().forEach(partition ->
-                mirrorCache.updatePartitionMetadata(
-                        MirrorMetadataUtils.mirrorPartition(metadataCache, mirrorName, topic.topicName(), partition.partitionIndex()),
-                        MirrorMetadataUtils.toPartitionMetadata(partition))));
+        data.topics().forEach(topic -> topic.partitions().forEach(partition -> {
+            MirrorPartitionMetadata metadata = new MirrorPartitionMetadata.Builder()
+                    .withState(MirrorPartitionState.fromValue(partition.state()))
+                    .withStateEpoch(partition.stateEpoch())
+                    .withLastMirror(new LastMirror(partition.lastMirrorOffset(), partition.lastMirrorEpoch()))
+                    .withErrorMessage(Optional.ofNullable(partition.stateErrorMessage()))
+                    .withRetryAttempt(partition.retryAttempt())
+                    .withPreviousState(MirrorPartitionState.fromValue(partition.previousState()))
+                    .build();
+            mirrorCache.updateMetadata(
+                    MirrorMetadataUtils.mirrorPartition(metadataCache, mirrorName, topic.topicName(), partition.partitionIndex()),
+                    cached -> Optional.of(metadata));
+        }));
+    }
+
+    /** Updates the local cache with the metadata written by the coordinator. */
+    private void updateCache(String mirrorName, Map<String, Set<MirrorStateWrite>> stateWrites,
+                             WriteMirrorStatesResponseData data) {
+        stateWrites.forEach((topic, writes) -> writes.forEach(write -> {
+            var result = MirrorMetadataUtils.findPartitionResult(data, topic, write.partition());
+            if (result == null || result.errorCode() != Errors.NONE.code()) {
+                return;
+            }
+            MirrorPartition mp = MirrorMetadataUtils.mirrorPartition(metadataCache, mirrorName, topic, write.partition());
+            boolean updated = mirrorCache.updateMetadata(mp,
+                    cached -> computeMetadataFromWriteResult(cached, write, result));
+            if (!updated) {
+                log.debug("Metadata of partition {}-{} not updated after its write at state epoch {}, accepted at state "
+                        + "epoch {}: not computable from the cached metadata, or already superseded",
+                        topic, write.partition(), write.stateEpoch(), result.stateEpoch());
+            }
+        }));
+    }
+
+    /**
+     * Computes the partition metadata after a write accepted by the coordinator,
+     * or returns empty if the cached metadata is not the one the write was based on.
+     *
+     * @param cached the cached metadata of the partition.
+     * @param write  the accepted write.
+     * @param result the write result of the partition.
+     * @return the metadata after the write, or empty if it cannot be computed from the cached metadata.
+     */
+    private static Optional<MirrorPartitionMetadata> computeMetadataFromWriteResult(
+            MirrorPartitionMetadata cached, MirrorStateWrite write, WriteMirrorStatesResponseData.PartitionResult result
+    ) {
+        if (cached.stateEpoch() != write.stateEpoch()) {
+            return Optional.empty();
+        }
+        MirrorPartitionMetadata metadata = cached;
+        int stateEpoch = cached.stateEpoch();
+        if (write.state() != null && write.state() != MirrorPartitionState.UNKNOWN) {
+            stateEpoch++;
+            try {
+                metadata = MirrorPartitionMetadata.applyStateTransition(metadata, write.state(), stateEpoch,
+                        Optional.ofNullable(write.errorMessage()), write.resetRetries(), write.nonRetryable(),
+                        Short.MAX_VALUE);
+            } catch (IllegalStateException e) {
+                // Not a valid transition from the cached metadata, so the coordinator applied it to other metadata
+                return Optional.empty();
+            }
+        }
+        LastMirror lastMirror = write.lastMirror();
+        if (lastMirror != null && (lastMirror.epoch() != -1 || lastMirror.offset() != -1)) {
+            stateEpoch++;
+            metadata = new MirrorPartitionMetadata.Builder(metadata)
+                    .withLastMirror(lastMirror)
+                    .withStateEpoch(stateEpoch)
+                    .build();
+        }
+        if (stateEpoch != result.stateEpoch()) {
+            return Optional.empty();
+        }
+        return Optional.of(new MirrorPartitionMetadata.Builder(metadata)
+                .withRetryAttempt(result.retryAttempt())
+                .build());
     }
 
     /**
@@ -356,15 +438,14 @@ class MirrorCoordinatorSender {
                         return new ReadMirrorStatesResponse(new ReadMirrorStatesResponseData().setErrorCode(error.code()).setErrorMessage(error.message()));
                     }
 
-                    updateCache(mirrorName, res);
                     return new ReadMirrorStatesResponse(res);
                 })).orElseGet(() -> CompletableFuture.failedFuture(new IllegalStateException("No local coordinator reader available")));
     }
 
     /**
-     * Read mirror partition states from remote coordinators, batching requests per coordinator node.
-     * Updates the local {@link MirrorMetadataCache} with each response, then returns a merged response
-     * after all nodes have replied.
+     * Reads mirror partition states from remote coordinators, batching requests per coordinator node, and returns a
+     * merged response after all nodes have replied. It does not change the cache, so that describing mirrors does not
+     * cache partitions this broker does not lead: {@link #readStates} installs the states it reads.
      */
     CompletableFuture<ReadMirrorStatesResponse> readStatesFromRemoteCoordinators(
             String mirrorName, Map<String, Set<Integer>> partitions) {
@@ -412,7 +493,6 @@ class MirrorCoordinatorSender {
                         if (response.responseBody() instanceof ReadMirrorStatesResponse readMirrorStatesResponse) {
                             log.debug("Read states from remote coordinator completed: {}", response.responseBody());
                             ReadMirrorStatesResponseData responseData = readMirrorStatesResponse.data();
-                            updateCache(mirrorName, responseData);
                             if (responseData.errorCode() != Errors.NONE.code()) {
                                 log.error("Failed to read states from remote coordinator: {}-{}",
                                         responseData.errorCode(), responseData.errorMessage());
@@ -608,6 +688,14 @@ class MirrorCoordinatorSender {
         return resultFuture;
     }
 
+    /**
+     * Writes tombstones for the state of a deleted mirror held by the local coordinator shards. Shards hosted by other
+     * brokers are cleaned up by those brokers, which also process the mirror deletion, and the source syncer writes
+     * tombstones again for any state of a deleted mirror it finds later. Does nothing before the coordinator starts up.
+     *
+     * @param mirrorName the name of the deleted mirror.
+     * @return a future completed once the tombstones are written.
+     */
     CompletableFuture<Void> writeMirrorTombstones(String mirrorName) {
         if (coordinatorWriter.isEmpty()) {
             return CompletableFuture.completedFuture(null);
@@ -617,7 +705,7 @@ class MirrorCoordinatorSender {
 
     /**
      * A queue-based sender that handles asynchronous inter-broker
-     * RPC requests not supported by the Admin API.
+     * This is needed because RPC requests are not supported by the Admin API.
      */
     private static class MirrorInterBrokerSender extends InterBrokerSendThread {
         private final ConcurrentLinkedQueue<RequestAndCompletionHandler> queue = new ConcurrentLinkedQueue<>();

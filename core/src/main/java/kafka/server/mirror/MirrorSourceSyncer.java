@@ -245,7 +245,7 @@ class MirrorSourceSyncer {
                 continue;
             }
             MirrorMetadataUtils.getPartitionsLedBy(topicImage, nodeId).forEach(tp -> {
-                MirrorPartitionMetadata mpm = mirrorCache.getPartitionMetadata(
+                MirrorPartitionMetadata mpm = mirrorCache.getMetadata(
                         new MirrorPartition(mirrorName, topicImage.id(), tp.partition()));
                 if (mpm.isNonRetryableFailure()) {
                     log.debug("Skipping transition to FAILED state for partition {}. Reason: Already in this state due to: {}.",
@@ -1225,7 +1225,7 @@ class MirrorSourceSyncer {
     /** Caches the source leader of a partition, if it has one. */
     private void cacheSourceLeader(String mirrorName, TopicPartition tp, Node leader, Optional<Integer> leaderEpoch) {
         if (leader != null) {
-            mirrorCache.updateSourceClusterLeader(mirrorName, tp,
+            mirrorCache.updateSourceLeader(mirrorName, tp,
                     new MirrorMetadataCache.SourceClusterLeader(Optional.of(leader), leaderEpoch.orElse(0)));
         }
     }

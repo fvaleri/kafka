@@ -1821,7 +1821,7 @@ class ReplicaManager(val config: KafkaConfig,
           log = partition.localLogWithEpochOrThrow(fetchInfo.currentLeaderEpoch, params.fetchOnlyLeader())
           val mirrorName = partition.getMirrorName()
           val state = if (mirrorCache.isDefined && mirrorName.isPresent) {
-            val entry = mirrorCache.get.getPartitionMetadata(
+            val entry = mirrorCache.get.getMetadata(
               new org.apache.kafka.server.mirror.MirrorPartition(
                 mirrorName.get(),
                 metadataCache.getTopicId(partition.topicPartition.topic()),
@@ -1829,7 +1829,7 @@ class ReplicaManager(val config: KafkaConfig,
             if (entry != null) entry.state() else MirrorPartitionState.UNKNOWN
           } else MirrorPartitionState.UNKNOWN
           val sourceLeaderEpochOpt: Optional[Integer] = if (partition.isLeader && mirrorCache.isDefined && mirrorName.isPresent) {
-            val sourceLeader = mirrorCache.get.getSourceClusterLeader(mirrorName.get(), partition.topicPartition)
+            val sourceLeader = mirrorCache.get.getSourceLeader(mirrorName.get(), partition.topicPartition)
             if (sourceLeader.isPresent) Optional.of(sourceLeader.get().leaderEpoch()) else Optional.empty()
           } else Optional.empty()
 
@@ -2609,7 +2609,7 @@ class ReplicaManager(val config: KafkaConfig,
       getPartition(tp) match {
         case HostedPartition.Online(partition) =>
           try {
-            val sourceLeader = mirrorCache.get.getSourceClusterLeader(mirrorName, tp)
+            val sourceLeader = mirrorCache.get.getSourceLeader(mirrorName, tp)
             if (sourceLeader.isEmpty || sourceLeader.get().node().isEmpty)
               throw new SourceMetadataNotAvailableException("Could not create mirror fetchers because source cluster metadata is not available")
             val sourceLeaderNode = sourceLeader.get().node().get()
@@ -2682,7 +2682,7 @@ class ReplicaManager(val config: KafkaConfig,
   private def validateMirrorPartition(partition: Partition, records: MemoryRecords, origin: AppendOrigin): Unit = {
     val mirrorName = partition.getMirrorName()
     if (mirrorCache.isDefined && mirrorName.isPresent) {
-      val entry = mirrorCache.get.getPartitionMetadata(
+      val entry = mirrorCache.get.getMetadata(
         new org.apache.kafka.server.mirror.MirrorPartition(
           mirrorName.get(),
           metadataCache.getTopicId(partition.topicPartition.topic()),
@@ -2719,7 +2719,7 @@ class ReplicaManager(val config: KafkaConfig,
         val truncated = if (mirrorCache.isDefined && mirrorName.isPresent) {
           val mp = new org.apache.kafka.server.mirror.MirrorPartition(
             mirrorName.get(), metadataCache.getTopicId(tp.topic()), tp.partition())
-          mirrorCache.get.runIfInState(mp, MirrorPartitionState.LOG_ALIGNMENT, () => log.truncateTo(offsetToTruncate))
+          mirrorCache.get.runWhileInState(mp, MirrorPartitionState.LOG_ALIGNMENT, () => log.truncateTo(offsetToTruncate))
         } else {
           log.truncateTo(offsetToTruncate)
           true
@@ -2729,7 +2729,7 @@ class ReplicaManager(val config: KafkaConfig,
             .get(TopicConfig.MIRROR_UNCLEAN_LEADER_ELECTION_ENABLE_CONFIG).asInstanceOf[String]
           val waitForAllReplicas = mirrorUncleanLeaderElection != null && mirrorUncleanLeaderElection.toBoolean
 
-          // Outside runIfInState, since the callback transitions the partition and updates the cache
+          // Outside runWhileInState, since the callback transitions the partition and updates the cache
           partition.maybeCompleteMirrorConvergence(log, waitForAllReplicas = waitForAllReplicas, onCompleteCallback = Optional.of(callback))
         } else {
           info(s"Skipping mirror alignment truncation for partition $tp. Reason: Partition is no longer in LOG_ALIGNMENT.")
