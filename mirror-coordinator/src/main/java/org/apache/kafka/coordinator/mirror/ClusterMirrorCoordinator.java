@@ -139,16 +139,17 @@ public interface ClusterMirrorCoordinator {
     );
 
     /**
-     * Represents a write operation to the mirror state log.
+     * Represents a write operation to the {@code __mirror_state} log.
      * Contains the state change and metadata needed to persist the state of a mirrored partition.
      *
-     * @param partition the coordinator partition index in the __mirror_state topic
+     * @param partition the coordinator partition index in the {@code __mirror_state} topic
      * @param state the mirror partition state being written
      * @param leaderEpoch the broker leader epoch when the state was determined
      * @param stateEpoch the epoch counter for the state value
-     * @param lastMirror the last mirrored epoch and offset from the source topic
+     * @param lastMirror the last mirror epoch and offset from the source topic
      * @param errorMessage error message if the state is in error, null otherwise
-     * @param retryAttempt the current retry attempt number for failed mirrors
+     * @param resetRetries whether to reset the retry attempt count and the previous state (e.g. after a successful
+     *                     fetch or a manual recovery), ignored when entering FAILED
      * @param nonRetryable true if the error is non-retriable and requires manual intervention
      */
     record MirrorStateWrite(
@@ -158,7 +159,7 @@ public interface ClusterMirrorCoordinator {
             int stateEpoch,
             LastMirror lastMirror,
             String errorMessage,
-            short retryAttempt,
+            boolean resetRetries,
             boolean nonRetryable
     ) { }
 }
