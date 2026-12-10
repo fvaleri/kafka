@@ -203,7 +203,7 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
 
         log.info("Starting up");
         try {
-            mirrorManager.onCoordStartup(
+            mirrorManager.onCoordinatorStartup(
                 this::partitionFor,
                 new MetadataManagerBridge.CoordinatorReader() {
                     @Override
@@ -257,7 +257,7 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
             log.info("Shutting down before the service was initialized");
         }
         log.info("Shutting down");
-        mirrorManager.onCoordShutdown();
+        mirrorManager.onCoordinatorShutdown();
         try {
             scheduler.shutdown();
         } catch (InterruptedException e) {
@@ -447,14 +447,12 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
                             if (pwr != null) {
                                 pr.setErrorCode(pwr.error().code());
                                 MirrorPartitionMetadata metadata = pwr.metadata();
+                                // The broker computes the rest of the metadata from the request and its cached
+                                // metadata at the previous state epoch, except the retry count, which depends on the
+                                // coordinator config
                                 if (metadata != null) {
-                                    pr.setState(metadata.state().value())
-                                        .setStateEpoch(metadata.stateEpoch())
-                                        .setLastMirrorEpoch(metadata.lastMirror().epoch())
-                                        .setLastMirrorOffset(metadata.lastMirror().offset())
-                                        .setRetryAttempt(metadata.retryAttempt())
-                                        .setPreviousState(metadata.previousState().value())
-                                        .setStateErrorMessage(metadata.errorMessage().orElse(null));
+                                    pr.setStateEpoch(metadata.stateEpoch())
+                                        .setRetryAttempt(metadata.retryAttempt());
                                 }
                             }
                             partitionResults.add(pr);

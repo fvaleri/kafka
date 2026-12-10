@@ -1163,7 +1163,7 @@ class DynamicClusterMirrorConfig(server: KafkaBroker) extends BrokerReconfigurab
     }
 
     if (newMirrorConfig.metadataRefreshIntervalMs != oldMirrorConfig.metadataRefreshIntervalMs) {
-      server.mirrorManager.scheduleSourceClusterSync(newMirrorConfig.metadataRefreshIntervalMs)
+      server.mirrorManager.scheduleSourceClusterMetadataSync(newMirrorConfig.metadataRefreshIntervalMs)
       info(s"Updated ${ClusterMirrorBrokerConfig.MIRROR_METADATA_REFRESH_INTERVAL_MS_CONFIG} " +
         s"from ${oldMirrorConfig.metadataRefreshIntervalMs} to ${newMirrorConfig.metadataRefreshIntervalMs}")
     }

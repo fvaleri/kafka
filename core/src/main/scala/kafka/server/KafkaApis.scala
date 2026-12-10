@@ -4534,7 +4534,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     // onMetadataUpdate, preventing the race where automatic retries fail due to
     // exhausted retryAttempt.
     val topics = data.topics().asScala.map(_.topicName()).toSet.asJava
-    mirrorMetadataManager.writeRecoveryRecords(mirrorName, topics).handle[Unit] { (v, ex) =>
+    mirrorMetadataManager.recoverFailedPartitions(mirrorName, topics).handle[Unit] { (v, ex) =>
       if (ex != null) {
         logger.warn("Failed to write recovery records for mirror {}: {}", mirrorName, ex.getMessage)
         requestHelper.sendMaybeThrottle(request, new RecoverMirrorTopicsResponse(
@@ -4602,7 +4602,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     }
 
     val mirrors = new ListClusterMirrorsResponseData.ListedMirrorCollection()
-    mirrorMetadataManager.getConfiguredMirrorNames().asScala
+    mirrorMetadataManager.getConfiguredMirrors().asScala
       .filter(mirrorName => authHelper.authorize(request.context, DESCRIBE, CLUSTER_MIRROR, mirrorName, logIfDenied = false))
       .filter(mirrorName => mirrorNameFilter == null || mirrorNameFilter.contains(mirrorName))
       .filter(mirrorName => {
@@ -4643,7 +4643,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     // Phase 1: Resolve mirror names
     val describeAll = requestData.mirrorNames == null
     val requestedMirrors = if (describeAll) {
-      mirrorMetadataManager.getConfiguredMirrorNames().asScala.toSeq
+      mirrorMetadataManager.getConfiguredMirrors().asScala.toSeq
     } else {
       requestData.mirrorNames.asScala.toSeq
     }
@@ -4692,7 +4692,7 @@ class KafkaApis(val requestChannel: RequestChannel,
 
     // Phase 3: Fan out async RPCs to coordinator and leader nodes
     // LME is computed only from authorized mirrors whose sourceClusterId matches the requester.
-    // Used by MirrorSourceSyncer.sendLastMirrorEpochLookup during failback truncation.
+    // Used by MirrorMetadataManager.fetchLastMirrorEpochs during failback truncation.
     // Callers wanting all LMEs should describe all mirrors (mirrorNames=null).
     val lmeMatchingNames: Set[String] = if (requestClusterId != null && includeMirrorState) {
       authorizedMirrors.filter(m =>
@@ -4728,7 +4728,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     // Fan out ReadMirrorStates to coordinator nodes
     if (includeMirrorState) {
       authorizedMirrors.foreach { info =>
-        mirrorMetadataManager.readStateFromRemoteCoordinator(info.name, info.partitions).thenAccept(response => {
+        mirrorMetadataManager.readStatesFromRemoteCoordinators(info.name, info.partitions).thenAccept(response => {
           stateResults.put(info.name, response.data())
           maybeComplete()
         })
@@ -4750,7 +4750,7 @@ class KafkaApis(val requestChannel: RequestChannel,
       mirrorName: String,
       topics: java.lang.Iterable[DescribeClusterMirrorsRequestData.TopicMetadata]
   ): util.Map[String, util.Set[Integer]] = {
-    val allPartitions = mirrorMetadataManager.getTopicPartitionsMapping(mirrorName)
+    val allPartitions = mirrorMetadataManager.getMirrorTopicPartitions(mirrorName)
     if (topics == null) {
       return allPartitions
     }
@@ -4898,7 +4898,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     val readMirrorStatesRequest = request.body[ReadMirrorStatesRequest]
     val mirrorName = readMirrorStatesRequest.data().mirrorName()
 
-    if (!mirrorMetadataManager.getConfiguredMirrorNames().contains(mirrorName)) {
+    if (!mirrorMetadataManager.getConfiguredMirrors().contains(mirrorName)) {
       requestHelper.sendMaybeThrottle(request, new ReadMirrorStatesResponse(new ReadMirrorStatesResponseData()
         .setErrorCode(Errors.UNKNOWN_CLUSTER_MIRROR.code).setErrorMessage(Errors.UNKNOWN_CLUSTER_MIRROR.message)))
       return
@@ -4941,7 +4941,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     val readOffsetsRequest = request.body[ReadMirrorOffsetsRequest]
     val mirrorName = readOffsetsRequest.data().mirrorName()
 
-    if (!mirrorMetadataManager.getConfiguredMirrorNames().contains(mirrorName)) {
+    if (!mirrorMetadataManager.getConfiguredMirrors().contains(mirrorName)) {
       requestHelper.sendMaybeThrottle(request, new ReadMirrorOffsetsResponse(new ReadMirrorOffsetsResponseData()
         .setErrorCode(Errors.UNKNOWN_CLUSTER_MIRROR.code).setErrorMessage(Errors.UNKNOWN_CLUSTER_MIRROR.message)))
       return
@@ -4990,7 +4990,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     val writeMirrorStatesRequest = request.body[WriteMirrorStatesRequest]
     val mirrorName = writeMirrorStatesRequest.data().mirrorName()
 
-    if (!mirrorMetadataManager.getConfiguredMirrorNames().contains(mirrorName)) {
+    if (!mirrorMetadataManager.getConfiguredMirrors().contains(mirrorName)) {
       requestHelper.sendMaybeThrottle(request, new WriteMirrorStatesResponse(new WriteMirrorStatesResponseData()
         .setErrorCode(Errors.UNKNOWN_CLUSTER_MIRROR.code).setErrorMessage(Errors.UNKNOWN_CLUSTER_MIRROR.message)))
       return
@@ -5004,7 +5004,7 @@ class KafkaApis(val requestChannel: RequestChannel,
           new LastMirror(part.lastMirrorOffset(), part.lastMirrorEpoch()) else null
         topicState.add(new MirrorStateWrite(part.partitionIndex(),
           MirrorPartitionState.fromValue(part.state()), part.leaderEpoch(), part.stateEpoch(),
-            lastMirrorEpoch, part.errorMessage(), part.retryAttempt(), part.nonRetryable()))
+            lastMirrorEpoch, part.errorMessage(), part.resetRetries(), part.nonRetryable()))
       })
       mirrorState.put(topic.topicName(), topicState)
     })
