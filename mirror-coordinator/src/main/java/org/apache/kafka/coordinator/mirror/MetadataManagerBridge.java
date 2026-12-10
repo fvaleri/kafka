@@ -26,17 +26,17 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 /**
- * Bridge for bidirectional coordination between the coordinator (mirror-coordinator module)
- * and metadata manager (core module). This interface enables two distinct concerns:
+ * Bridge between the coordinator (mirror-coordinator module) and metadata manager (core module).
+ * This interface enables two distinct concerns:
  * <p>
  * 1. Lifecycle coordination: The coordinator notifies the manager about lifecycle events
  *    so it can initialize/cleanup resources based on coordinator partition assignments.
  * <p>
  * 2. State persistence seam: The manager reads/writes partition state transitions through
- *   the CoordinatorReader/CoordinatorWriter callbacks.
+ *    the CoordinatorReader/CoordinatorWriter callbacks.
  */
 public interface MetadataManagerBridge {
-    void onCoordStartup(
+    void onCoordinatorStartup(
         Function<MirrorPartition, Integer> coordPartFinder,
         CoordinatorReader coordinatorReader,
         CoordinatorWriter coordinatorWriter
@@ -46,7 +46,7 @@ public interface MetadataManagerBridge {
 
     void onShardUnloaded(int coordPartition, int coordPartitionCount);
 
-    void onCoordShutdown();
+    void onCoordinatorShutdown();
 
     // Delegating the read through the runtime ensures that a shard still loading
     // surfaces as {@code COORDINATOR_LOAD_IN_PROGRESS} instead of returning

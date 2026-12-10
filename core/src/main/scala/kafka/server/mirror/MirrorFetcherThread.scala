@@ -201,7 +201,7 @@ class MirrorFetcherThread(name: String,
   override protected def addFetcherForPartitions(partitionAndOffsets: Map[TopicPartition, InitialFetchState]): Unit = {
     mirrorCache.foreach { cache =>
       partitionAndOffsets.foreach { case (tp, state) =>
-        cache.updateSourceClusterLeader(mirrorName, tp,
+        cache.updateSourceLeader(mirrorName, tp,
           new SourceClusterLeader(Optional.of(new Node(state.leader.id(),
             state.leader.host(), state.leader.port())), state.currentLeaderEpoch))
       }
@@ -214,7 +214,7 @@ class MirrorFetcherThread(name: String,
                                         leaderNode: Optional[Node],
                                         leaderEpoch: Int): Unit = {
     mirrorCache.foreach(cache => {
-      val currentLeader = cache.getSourceClusterLeader(mirrorName, partition)
+      val currentLeader = cache.getSourceLeader(mirrorName, partition)
       // The leader node might be empty when election is in process
       val node: Optional[Node] = if (leaderNode.isPresent)
         leaderNode
@@ -229,7 +229,7 @@ class MirrorFetcherThread(name: String,
       else
         leaderEpoch
 
-      cache.updateSourceClusterLeader(mirrorName, partition, new SourceClusterLeader(node, epoch))
+      cache.updateSourceLeader(mirrorName, partition, new SourceClusterLeader(node, epoch))
     })
   }
 
@@ -272,7 +272,7 @@ class MirrorFetcherThread(name: String,
 
   override def mirrorLeaderEpochFromSource(tp: TopicPartition): Option[Int] = {
     mirrorCache.flatMap(cache => {
-      val sourceLeader = cache.getSourceClusterLeader(mirrorName, tp)
+      val sourceLeader = cache.getSourceLeader(mirrorName, tp)
       if (sourceLeader.isPresent) Some(sourceLeader.get().leaderEpoch())
       else None
     })

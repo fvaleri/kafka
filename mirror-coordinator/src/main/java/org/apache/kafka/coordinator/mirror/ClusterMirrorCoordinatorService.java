@@ -38,6 +38,7 @@ import org.apache.kafka.coordinator.common.runtime.PartitionWriter;
 import org.apache.kafka.coordinator.mirror.metrics.ClusterMirrorCoordinatorMetrics;
 import org.apache.kafka.metadata.MetadataCache;
 import org.apache.kafka.server.mirror.MirrorPartition;
+import org.apache.kafka.server.mirror.MirrorPartitionMetadata;
 import org.apache.kafka.server.record.BrokerCompressionType;
 import org.apache.kafka.server.util.KafkaScheduler;
 import org.apache.kafka.server.util.timer.Timer;
@@ -202,7 +203,7 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
 
         log.info("Starting up");
         try {
-            mirrorManager.onCoordStartup(
+            mirrorManager.onCoordinatorStartup(
                 this::partitionFor,
                 new MetadataManagerBridge.CoordinatorReader() {
                     @Override
@@ -256,7 +257,7 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
             log.info("Shutting down before the service was initialized");
         }
         log.info("Shutting down");
-        mirrorManager.onCoordShutdown();
+        mirrorManager.onCoordinatorShutdown();
         try {
             scheduler.shutdown();
         } catch (InterruptedException e) {
@@ -444,8 +445,15 @@ public class ClusterMirrorCoordinatorService implements ClusterMirrorCoordinator
                                     new WriteMirrorStatesResponseData.PartitionResult();
                             pr.setPartitionIndex(i);
                             if (pwr != null) {
-                                pr.setStateEpoch(pwr.stateEpoch());
                                 pr.setErrorCode(pwr.error().code());
+                                MirrorPartitionMetadata metadata = pwr.metadata();
+                                // The broker computes the rest of the metadata from the request and its cached
+                                // metadata at the previous state epoch, except the retry count, which depends on the
+                                // coordinator config
+                                if (metadata != null) {
+                                    pr.setStateEpoch(metadata.stateEpoch())
+                                        .setRetryAttempt(metadata.retryAttempt());
+                                }
                             }
                             partitionResults.add(pr);
                         });
