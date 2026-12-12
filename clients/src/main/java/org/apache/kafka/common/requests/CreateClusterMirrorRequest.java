@@ -31,7 +31,11 @@ public class CreateClusterMirrorRequest extends AbstractRequest {
         private final CreateClusterMirrorRequestData data;
 
         public Builder(CreateClusterMirrorRequestData data) {
-            super(ApiKeys.CREATE_CLUSTER_MIRROR);
+            this(data, false);
+        }
+
+        public Builder(CreateClusterMirrorRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.CREATE_CLUSTER_MIRROR, enableUnstableLastVersion);
             this.data = data;
         }
 

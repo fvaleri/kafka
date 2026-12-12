@@ -35,7 +35,11 @@ public class DescribeClusterMirrorsRequest extends AbstractRequest {
         private final DescribeClusterMirrorsRequestData data;
 
         public Builder(DescribeClusterMirrorsRequestData data) {
-            super(ApiKeys.DESCRIBE_CLUSTER_MIRRORS);
+            this(data, false);
+        }
+
+        public Builder(DescribeClusterMirrorsRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.DESCRIBE_CLUSTER_MIRRORS, enableUnstableLastVersion);
             this.data = data;
         }
 

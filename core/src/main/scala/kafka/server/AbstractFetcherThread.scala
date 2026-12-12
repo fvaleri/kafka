@@ -18,6 +18,7 @@
 package kafka.server
 
 import com.yammer.metrics.core.{Histogram, Meter}
+import kafka.server.mirror.errors.{MirrorLeaderEpochExceededException, MirrorPartitionStaleMetadataException}
 import kafka.utils.CoreUtils.inLock
 import kafka.utils.Logging
 import org.apache.kafka.common.errors._

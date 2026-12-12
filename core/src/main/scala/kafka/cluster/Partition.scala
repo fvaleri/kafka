@@ -20,6 +20,7 @@ import kafka.controller.StateChangeLogger
 import kafka.log.{LogManager => KafkaLogManager}
 import kafka.server._
 import kafka.server.metadata.KRaftMetadataCache
+import kafka.server.mirror.errors.SourceMetadataNotAvailableException
 import kafka.server.share.DelayedShareFetch
 import kafka.utils.CoreUtils.{inReadLock, inWriteLock}
 import kafka.utils._

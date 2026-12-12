@@ -31,7 +31,11 @@ public class PauseMirrorTopicsRequest extends AbstractRequest {
         private final PauseMirrorTopicsRequestData data;
 
         public Builder(PauseMirrorTopicsRequestData data) {
-            super(ApiKeys.PAUSE_MIRROR_TOPICS);
+            this(data, false);
+        }
+
+        public Builder(PauseMirrorTopicsRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.PAUSE_MIRROR_TOPICS, enableUnstableLastVersion);
             this.data = data;
         }
 

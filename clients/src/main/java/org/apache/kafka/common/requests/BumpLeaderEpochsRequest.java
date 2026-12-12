@@ -31,7 +31,11 @@ public class BumpLeaderEpochsRequest extends AbstractRequest {
         private final BumpLeaderEpochsRequestData data;
 
         public Builder(BumpLeaderEpochsRequestData data) {
-            super(ApiKeys.BUMP_LEADER_EPOCHS);
+            this(data, false);
+        }
+
+        public Builder(BumpLeaderEpochsRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.BUMP_LEADER_EPOCHS, enableUnstableLastVersion);
             this.data = data;
         }
 

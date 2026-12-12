@@ -32,7 +32,11 @@ public class CreateTopicsRequest extends AbstractRequest {
         private final CreateTopicsRequestData data;
 
         public Builder(CreateTopicsRequestData data) {
-            super(ApiKeys.CREATE_TOPICS);
+            this(data, false);
+        }
+
+        public Builder(CreateTopicsRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.CREATE_TOPICS, enableUnstableLastVersion);
             this.data = data;
         }
 

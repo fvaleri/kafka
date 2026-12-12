@@ -31,7 +31,11 @@ public class StartMirrorTopicsRequest extends AbstractRequest {
         private final StartMirrorTopicsRequestData data;
 
         public Builder(StartMirrorTopicsRequestData data) {
-            super(ApiKeys.START_MIRROR_TOPICS);
+            this(data, false);
+        }
+
+        public Builder(StartMirrorTopicsRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.START_MIRROR_TOPICS, enableUnstableLastVersion);
             this.data = data;
         }
 

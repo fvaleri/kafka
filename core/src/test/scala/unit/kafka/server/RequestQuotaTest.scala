@@ -770,43 +770,43 @@ class RequestQuotaTest extends BaseRequestTest {
           new GetReplicaLogInfoRequest.Builder(new GetReplicaLogInfoRequestData())
 
         case ApiKeys.LIST_CLUSTER_MIRRORS =>
-          new ListClusterMirrorsRequest.Builder(new ListClusterMirrorsRequestData())
+          new ListClusterMirrorsRequest.Builder(new ListClusterMirrorsRequestData(), true)
 
         case ApiKeys.CREATE_CLUSTER_MIRROR =>
           new CreateClusterMirrorRequest.Builder("test-mirror", util.Map.of("bootstrap.servers", "localhost:1234"), 100)
 
         case ApiKeys.START_MIRROR_TOPICS =>
-          new StartMirrorTopicsRequest.Builder(new StartMirrorTopicsRequestData())
+          new StartMirrorTopicsRequest.Builder(new StartMirrorTopicsRequestData(), true)
 
         case ApiKeys.STOP_MIRROR_TOPICS =>
-          new StopMirrorTopicsRequest.Builder(new StopMirrorTopicsRequestData())
+          new StopMirrorTopicsRequest.Builder(new StopMirrorTopicsRequestData(), true)
 
         case ApiKeys.DESCRIBE_CLUSTER_MIRRORS =>
-          new DescribeClusterMirrorsRequest.Builder(new DescribeClusterMirrorsRequestData())
+          new DescribeClusterMirrorsRequest.Builder(new DescribeClusterMirrorsRequestData(), true)
 
         case ApiKeys.READ_MIRROR_STATES =>
-          new ReadMirrorStatesRequest.Builder(new ReadMirrorStatesRequestData())
+          new ReadMirrorStatesRequest.Builder(new ReadMirrorStatesRequestData(), true)
 
         case ApiKeys.READ_MIRROR_OFFSETS =>
-          new ReadMirrorOffsetsRequest.Builder(new ReadMirrorOffsetsRequestData())
+          new ReadMirrorOffsetsRequest.Builder(new ReadMirrorOffsetsRequestData(), true)
 
         case ApiKeys.WRITE_MIRROR_STATES =>
-          new WriteMirrorStatesRequest.Builder(new WriteMirrorStatesRequestData())
+          new WriteMirrorStatesRequest.Builder(new WriteMirrorStatesRequestData(), true)
 
         case ApiKeys.PAUSE_MIRROR_TOPICS =>
-          new PauseMirrorTopicsRequest.Builder(new PauseMirrorTopicsRequestData())
+          new PauseMirrorTopicsRequest.Builder(new PauseMirrorTopicsRequestData(), true)
 
         case ApiKeys.RESUME_MIRROR_TOPICS =>
-          new ResumeMirrorTopicsRequest.Builder(new ResumeMirrorTopicsRequestData())
+          new ResumeMirrorTopicsRequest.Builder(new ResumeMirrorTopicsRequestData(), true)
 
         case ApiKeys.DELETE_CLUSTER_MIRROR =>
-          new DeleteClusterMirrorRequest.Builder(new DeleteClusterMirrorRequestData())
+          new DeleteClusterMirrorRequest.Builder(new DeleteClusterMirrorRequestData(), true)
 
         case ApiKeys.BUMP_LEADER_EPOCHS =>
-          new BumpLeaderEpochsRequest.Builder(new BumpLeaderEpochsRequestData())
+          new BumpLeaderEpochsRequest.Builder(new BumpLeaderEpochsRequestData(), true)
 
         case ApiKeys.RECOVER_MIRROR_TOPICS =>
-          new RecoverMirrorTopicsRequest.Builder(new RecoverMirrorTopicsRequestData())
+          new RecoverMirrorTopicsRequest.Builder(new RecoverMirrorTopicsRequestData(), true)
 
       case _ =>
           throw new IllegalArgumentException("Unsupported API key " + apiKey)

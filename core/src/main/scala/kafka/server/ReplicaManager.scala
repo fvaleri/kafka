@@ -24,6 +24,7 @@ import kafka.server.HostedPartition.Online
 import kafka.server.QuotaFactory.QuotaManagers
 import kafka.server.ReplicaManager._
 import kafka.server.mirror.{MirrorFetcherManager, MirrorMetadataCache, MirrorMetadataManager, MirrorOffsetInfo}
+import kafka.server.mirror.errors.SourceMetadataNotAvailableException
 import kafka.server.share.DelayedShareFetch
 import kafka.utils._
 import org.apache.kafka.common.config.{ConfigResource, TopicConfig}

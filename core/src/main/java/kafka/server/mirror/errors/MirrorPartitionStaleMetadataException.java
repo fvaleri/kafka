@@ -14,17 +14,18 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.kafka.common.errors;
+package kafka.server.mirror.errors;
 
-public class MirrorLeaderEpochExceededException extends ApiException {
+import org.apache.kafka.common.KafkaException;
 
+public class MirrorPartitionStaleMetadataException extends KafkaException {
     private static final long serialVersionUID = 1L;
 
-    public MirrorLeaderEpochExceededException(String message) {
+    public MirrorPartitionStaleMetadataException(String message) {
         super(message);
     }
 
-    public MirrorLeaderEpochExceededException(String message, Throwable cause) {
+    public MirrorPartitionStaleMetadataException(String message, Throwable cause) {
         super(message, cause);
     }
 }

@@ -35,6 +35,9 @@
   // Version 8 adds support for creating mirror partitions.
   "validVersions": "2-8",
   "flexibleVersions": "5+",
+  // Version 8 is added as part of KIP-1279 and is still under development.
+  // Hence, the version is not exposed by default by brokers unless explicitly enabled.
+  "latestVersionUnstable": true,
   "fields": [
     { "name": "Topics", "type": "[]CreatableTopic", "versions": "0+",
       "about": "The topics to create.", "fields": [

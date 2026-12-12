@@ -76,7 +76,7 @@ public class FetchParams {
     }
 
     public boolean isFromConsumerOrMirror() {
-        return FetchRequest.isConsumerOrMirror(replicaId);
+        return FetchRequest.isConsumer(replicaId);
     }
 
     public boolean isFromMirror() {

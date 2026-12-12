@@ -14,12 +14,18 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.kafka.common.errors;
+package kafka.server.mirror.errors;
 
-public class SourceMetadataNotAvailableException extends InvalidMetadataException {
+import org.apache.kafka.common.KafkaException;
+
+public class MirrorLeaderEpochExceededException extends KafkaException {
     private static final long serialVersionUID = 1L;
 
-    public SourceMetadataNotAvailableException(String message) {
+    public MirrorLeaderEpochExceededException(String message) {
         super(message);
+    }
+
+    public MirrorLeaderEpochExceededException(String message, Throwable cause) {
+        super(message, cause);
     }
 }

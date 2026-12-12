@@ -21,6 +21,9 @@
   // Version 0 is the initial version.
   "validVersions": "0",
   "flexibleVersions": "0+",
+  // This API is added as part of KIP-1279 and is still under development.
+  // Hence, the API is not exposed by default by brokers unless explicitly enabled.
+  "latestVersionUnstable": true,
   "fields": [
     { "name": "MirrorNames", "type": "[]string", "versions": "0+", "nullableVersions": "0+", "default": "null",
       "entityType": "mirrorName",

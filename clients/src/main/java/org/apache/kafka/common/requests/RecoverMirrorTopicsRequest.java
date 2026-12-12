@@ -28,7 +28,11 @@ public class RecoverMirrorTopicsRequest extends AbstractRequest {
         private final RecoverMirrorTopicsRequestData data;
 
         public Builder(RecoverMirrorTopicsRequestData data) {
-            super(ApiKeys.RECOVER_MIRROR_TOPICS);
+            this(data, false);
+        }
+
+        public Builder(RecoverMirrorTopicsRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.RECOVER_MIRROR_TOPICS, enableUnstableLastVersion);
             this.data = data;
         }
 

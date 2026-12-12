@@ -647,7 +647,7 @@ class MirrorSourceSyncer {
             }
         };
         controllerClient.sendRequest(
-                new CreateTopicsRequest.Builder(createTopicsData),
+                new CreateTopicsRequest.Builder(createTopicsData, true),
                 requestCompletionHandler);
     }
 

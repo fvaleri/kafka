@@ -29,7 +29,11 @@ public class DeleteClusterMirrorRequest extends AbstractRequest {
         private final DeleteClusterMirrorRequestData data;
 
         public Builder(DeleteClusterMirrorRequestData data) {
-            super(ApiKeys.DELETE_CLUSTER_MIRROR);
+            this(data, false);
+        }
+
+        public Builder(DeleteClusterMirrorRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.DELETE_CLUSTER_MIRROR, enableUnstableLastVersion);
             this.data = data;
         }
 

@@ -188,8 +188,6 @@ public class ClusterMirroringAclsIntegrationTest {
                 .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_ATTEMPTS_CONFIG, "10")
                 .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_INITIAL_BACKOFF_MS_CONFIG, "100")
                 .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_BACKOFF_MS_CONFIG, "5000")
-                .setConfigProp(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true")
-                .setConfigProp(ServerConfigs.UNSTABLE_FEATURE_VERSIONS_ENABLE_CONFIG, "true")
                 .setConfigProp(ServerConfigs.AUTHORIZER_CLASS_NAME_CONFIG,
                         "org.apache.kafka.metadata.authorizer.StandardAuthorizer")
                 .setConfigProp(StandardAuthorizer.SUPER_USERS_CONFIG, "User:ANONYMOUS")

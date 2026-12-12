@@ -488,7 +488,7 @@ class MirrorCoordinatorSender {
             interBrokerSender.enqueue(new RequestAndCompletionHandler(
                     time.milliseconds(),
                     node,
-                    new ReadMirrorStatesRequest.Builder(data),
+                    new ReadMirrorStatesRequest.Builder(data, true),
                     response -> {
                         if (response.responseBody() instanceof ReadMirrorStatesResponse readMirrorStatesResponse) {
                             log.debug("Read states from remote coordinator completed: {}", response.responseBody());
@@ -561,7 +561,7 @@ class MirrorCoordinatorSender {
             interBrokerSender.enqueue(new RequestAndCompletionHandler(
                     time.milliseconds(),
                     node,
-                    new ReadMirrorOffsetsRequest.Builder(data),
+                    new ReadMirrorOffsetsRequest.Builder(data, true),
                     response -> {
                         if (response.responseBody() instanceof ReadMirrorOffsetsResponse readOffsetsResponse) {
                             log.debug("Read offsets from remote leader node {} completed. {}", node, response.responseBody());
@@ -660,7 +660,7 @@ class MirrorCoordinatorSender {
             interBrokerSender.enqueue(new RequestAndCompletionHandler(
                 time.milliseconds(),
                 node,
-                new WriteMirrorStatesRequest.Builder(data),
+                new WriteMirrorStatesRequest.Builder(data, true),
                 response -> {
                     log.debug("Write states to remote coordinator completed: {}", response.responseBody());
                     if (response.responseBody() instanceof WriteMirrorStatesResponse writeMirrorStatesResponse) {

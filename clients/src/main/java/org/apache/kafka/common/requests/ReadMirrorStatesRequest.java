@@ -30,7 +30,11 @@ public class ReadMirrorStatesRequest extends AbstractRequest {
         private final ReadMirrorStatesRequestData data;
 
         public Builder(ReadMirrorStatesRequestData data) {
-            super(ApiKeys.READ_MIRROR_STATES);
+            this(data, false);
+        }
+
+        public Builder(ReadMirrorStatesRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.READ_MIRROR_STATES, enableUnstableLastVersion);
             this.data = data;
         }
 

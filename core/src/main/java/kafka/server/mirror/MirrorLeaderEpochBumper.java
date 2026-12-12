@@ -213,7 +213,8 @@ class MirrorLeaderEpochBumper {
         });
 
         controllerClient.sendRequest(new BumpLeaderEpochsRequest.Builder(
-                new BumpLeaderEpochsRequestData().setTopics(topicStates)
+                new BumpLeaderEpochsRequestData().setTopics(topicStates),
+                true
         ), new ControllerRequestCompletionHandler() {
             @Override
             public void onComplete(ClientResponse response) {

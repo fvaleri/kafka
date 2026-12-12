@@ -225,31 +225,29 @@ public class ClusterMirroringIntegrationTest {
     }
 
     @Test
-    void testMirrorWithPreCreatedTopic() throws Exception {
+    void testAutoCreatedTopicPreservesSourceTopicId() throws Exception {
         String topic = "my-topic";
         String mirror = "my-mirror";
 
-        // Create topic on source
+        // Create topic on source and record its topic ID
         srcAdmin.createTopics(List.of(
                 new NewTopic(topic, 1, (short) 1)
         )).all().get(10, TimeUnit.SECONDS);
+        String sourceTopicId = describeTopics(srcAdmin, List.of(topic)).get(topic).topicId().toString();
 
-        // Get source topic description (TopicId)
-        var topicDesc = describeTopics(srcAdmin, List.of(topic));
-        String sourceTopicId = topicDesc.get(topic).topicId().toString();
-
-        // Produce data to source
+        // Produce data to source; the topic does not exist on destination yet
         produceRecords(srcCluster, topic, 0, 50);
-
-        // Pre-create topic on destination with source's TopicId (like ClusterMirrorCommand does)
-        dstAdmin.createTopics(List.of(
-                new NewTopic(topic, Optional.of(1), Optional.empty(), Optional.of(sourceTopicId))
-        )).all().get(10, TimeUnit.SECONDS);
 
         dstAdmin.createClusterMirror(mirror, Map.of(
                 ClusterMirrorConfig.BOOTSTRAP_SERVERS_CONFIG, srcBootstrapServer
         ), new CreateClusterMirrorOptions()).all().get(10, TimeUnit.SECONDS);
         waitForMirrorLagZero(dstAdmin, mirror, topic);
+
+        // The destination topic was auto-created with the source's topic ID, preserving
+        // topic identity across clusters
+        String destTopicId = describeTopics(dstAdmin, List.of(topic)).get(topic).topicId().toString();
+        assertEquals(sourceTopicId, destTopicId,
+                "Destination topic should carry the source topic's ID");
 
         // Verify all records were replicated to destination
         consumeRecords(dstCluster, topic, 50);
@@ -1406,9 +1404,7 @@ public class ClusterMirroringIntegrationTest {
                 .setConfigProp(ClusterMirrorConfig.SOCKET_TIMEOUT_MS_CONFIG, "5000")
                 .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_ATTEMPTS_CONFIG, "10")
                 .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_INITIAL_BACKOFF_MS_CONFIG, "100")
-                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_BACKOFF_MS_CONFIG, "5000")
-                .setConfigProp(ServerConfigs.UNSTABLE_API_VERSIONS_ENABLE_CONFIG, "true")
-                .setConfigProp(ServerConfigs.UNSTABLE_FEATURE_VERSIONS_ENABLE_CONFIG, "true");
+                .setConfigProp(ClusterMirrorBrokerConfig.MIRROR_FAILED_RETRY_MAX_BACKOFF_MS_CONFIG, "5000");
         configOverrides.forEach(builder::setConfigProp);
         var cluster = builder.build();
         try {

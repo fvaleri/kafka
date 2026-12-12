@@ -14,17 +14,14 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.kafka.common.errors;
+package kafka.server.mirror.errors;
 
-public class MirrorPartitionStaleMetadataException extends ApiException {
+import org.apache.kafka.common.KafkaException;
 
+public class SourceMetadataNotAvailableException extends KafkaException {
     private static final long serialVersionUID = 1L;
 
-    public MirrorPartitionStaleMetadataException(String message) {
+    public SourceMetadataNotAvailableException(String message) {
         super(message);
-    }
-
-    public MirrorPartitionStaleMetadataException(String message, Throwable cause) {
-        super(message, cause);
     }
 }

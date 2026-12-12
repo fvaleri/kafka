@@ -29,7 +29,11 @@ public class ReadMirrorOffsetsRequest extends AbstractRequest {
         private final ReadMirrorOffsetsRequestData data;
 
         public Builder(ReadMirrorOffsetsRequestData data) {
-            super(ApiKeys.READ_MIRROR_OFFSETS);
+            this(data, false);
+        }
+
+        public Builder(ReadMirrorOffsetsRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.READ_MIRROR_OFFSETS, enableUnstableLastVersion);
             this.data = data;
         }
 

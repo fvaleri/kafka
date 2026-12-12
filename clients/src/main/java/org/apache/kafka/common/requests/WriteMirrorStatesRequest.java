@@ -30,7 +30,11 @@ public class WriteMirrorStatesRequest extends AbstractRequest {
         private final WriteMirrorStatesRequestData data;
 
         public Builder(WriteMirrorStatesRequestData data) {
-            super(ApiKeys.WRITE_MIRROR_STATES);
+            this(data, false);
+        }
+
+        public Builder(WriteMirrorStatesRequestData data, boolean enableUnstableLastVersion) {
+            super(ApiKeys.WRITE_MIRROR_STATES, enableUnstableLastVersion);
             this.data = data;
         }
 

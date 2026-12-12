@@ -4879,7 +4879,7 @@ public class KafkaAdminClient extends AdminClient {
                 return new DeleteClusterMirrorRequest.Builder(
                         new DeleteClusterMirrorRequestData()
                                 .setMirrorName(mirrorName)
-                                .setTimeoutMs(timeoutMs));
+                                .setTimeoutMs(timeoutMs), true);
             }
 
             @Override
@@ -4931,7 +4931,7 @@ public class KafkaAdminClient extends AdminClient {
                 data.setMirrorName(mirrorName);
                 data.setTimeoutMs(timeoutMs);
                 data.setTopicPatterns(topicPatterns);
-                return new StartMirrorTopicsRequest.Builder(data);
+                return new StartMirrorTopicsRequest.Builder(data, true);
             }
 
             @Override
@@ -4983,7 +4983,7 @@ public class KafkaAdminClient extends AdminClient {
                 data.setMirrorName(mirrorName);
                 data.setTimeoutMs(timeoutMs);
                 data.setTopicPatterns(topicPatterns);
-                return new StopMirrorTopicsRequest.Builder(data);
+                return new StopMirrorTopicsRequest.Builder(data, true);
             }
 
             @Override
@@ -5049,7 +5049,7 @@ public class KafkaAdminClient extends AdminClient {
                 data.setMirrorName(mirrorName);
                 data.setTimeoutMs(timeoutMs);
                 data.setTopicPatterns(topicPatterns);
-                return new PauseMirrorTopicsRequest.Builder(data);
+                return new PauseMirrorTopicsRequest.Builder(data, true);
             }
 
             @Override
@@ -5101,7 +5101,7 @@ public class KafkaAdminClient extends AdminClient {
                 data.setMirrorName(mirrorName);
                 data.setTimeoutMs(timeoutMs);
                 data.setTopicPatterns(topicPatterns);
-                return new ResumeMirrorTopicsRequest.Builder(data);
+                return new ResumeMirrorTopicsRequest.Builder(data, true);
             }
 
             @Override
@@ -5153,7 +5153,7 @@ public class KafkaAdminClient extends AdminClient {
                 data.setMirrorName(mirrorName);
                 data.setTimeoutMs(timeoutMs);
                 data.setTopicPatterns(topicPatterns);
-                return new RecoverMirrorTopicsRequest.Builder(data);
+                return new RecoverMirrorTopicsRequest.Builder(data, true);
             }
 
             @Override
@@ -5204,7 +5204,7 @@ public class KafkaAdminClient extends AdminClient {
                         .setSourceClusterIdFilter(options.sourceClusterIdFilter())
                         .setMirrorNameFilter(options.mirrorNameFilter())
                         .setDesiredStateFilter(options.desiredStateFilter());
-                return new ListClusterMirrorsRequest.Builder(data);
+                return new ListClusterMirrorsRequest.Builder(data, true);
             }
 
             @Override
@@ -5273,7 +5273,7 @@ public class KafkaAdminClient extends AdminClient {
                     data.setClusterId(options.clusterId());
                 }
 
-                return new DescribeClusterMirrorsRequest.Builder(data);
+                return new DescribeClusterMirrorsRequest.Builder(data, true);
             }
 
             @Override
