@@ -21,8 +21,11 @@ import com.google.re2j.Pattern;
 import java.util.List;
 import java.util.stream.Collectors;
 
-public final class MirrorUtils {
-    private MirrorUtils() {}
+/**
+ * Helpers to compile regex patterns and match topics against them.
+ */
+public final class PatternUtils {
+    private PatternUtils() {}
 
     /**
      * Compiles a single regex pattern string into a {@link Pattern}.
