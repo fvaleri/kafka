@@ -81,8 +81,8 @@ import org.apache.kafka.server.metrics.KafkaMetricsGroup;
 import org.apache.kafka.server.mirror.MirrorPartition;
 import org.apache.kafka.server.mirror.MirrorPartitionMetadata;
 import org.apache.kafka.server.mirror.MirrorPartitionState;
+import org.apache.kafka.server.mirror.PatternUtils;
 import org.apache.kafka.server.util.KafkaScheduler;
-import org.apache.kafka.server.util.PatternUtils;
 import org.apache.kafka.storage.internals.log.UnifiedLog;
 
 import com.google.re2j.Pattern;
