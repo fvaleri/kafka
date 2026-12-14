@@ -5259,8 +5259,7 @@ public class KafkaAdminClient extends AdminClient {
                     .setIncludeAuthorizedOperations(options.includeAuthorizedOperations());
 
                 if (topicPartitions != null) {
-                    DescribeClusterMirrorsRequestData.TopicMetadataCollection topics =
-                            new DescribeClusterMirrorsRequestData.TopicMetadataCollection();
+                    List<DescribeClusterMirrorsRequestData.TopicMetadata> topics = new ArrayList<>();
                     for (Map.Entry<String, List<Integer>> entry : topicPartitions.entrySet()) {
                         topics.add(new DescribeClusterMirrorsRequestData.TopicMetadata()
                             .setTopicName(entry.getKey())

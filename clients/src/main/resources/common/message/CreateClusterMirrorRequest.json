@@ -29,7 +29,7 @@
       "about": "The cluster mirror name."},
     { "name": "Config", "type": "[]ClusterMirrorConfig", "versions": "0+",
       "about": "The cluster mirror configurations.",  "fields": [
-      { "name": "Name", "type": "string", "versions": "0+", "mapKey": true,
+      { "name": "Name", "type": "string", "versions": "0+",
         "about": "The configuration key name." },
       { "name": "Value", "type": "string", "versions": "0+", "nullableVersions": "0+",
         "about": "The value to set for the configuration key."}

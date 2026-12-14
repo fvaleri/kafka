@@ -30,7 +30,7 @@
       "about": "The names of the mirrors to describe. Null means all mirrors." },
     { "name": "Topics", "type": "[]TopicMetadata", "versions": "0+", "nullableVersions": "0+", "default": "null",
       "about": "The topic metadata. Null means all topic partitions.", "fields": [
-      { "name": "TopicName", "type": "string", "versions": "0+", "mapKey": true, "entityType": "topicName",
+      { "name": "TopicName", "type": "string", "versions": "0+", "entityType": "topicName",
         "about": "The topic name." },
       { "name": "Partitions", "type": "[]int32", "versions": "0+", "nullableVersions": "0+", "default": "null",
         "about": "The partition indexes. Null means all partitions." }

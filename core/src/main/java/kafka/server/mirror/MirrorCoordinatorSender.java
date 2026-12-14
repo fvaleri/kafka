@@ -549,7 +549,7 @@ class MirrorCoordinatorSender {
 
         nodeToTopicPartitions.forEach((node, topicPartitionsMap) -> {
             ReadMirrorOffsetsRequestData data = new ReadMirrorOffsetsRequestData().setMirrorName(mirrorName);
-            ReadMirrorOffsetsRequestData.TopicDataCollection topicDataList = new ReadMirrorOffsetsRequestData.TopicDataCollection();
+            List<ReadMirrorOffsetsRequestData.TopicData> topicDataList = new ArrayList<>();
 
             topicPartitionsMap.forEach((topic, partitionList) ->
                     topicDataList.add(new ReadMirrorOffsetsRequestData.TopicData()

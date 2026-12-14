@@ -23,6 +23,8 @@ import org.apache.kafka.common.protocol.ApiKeys;
 import org.apache.kafka.common.protocol.Errors;
 import org.apache.kafka.common.protocol.Readable;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 public class CreateClusterMirrorRequest extends AbstractRequest {
@@ -45,7 +47,7 @@ public class CreateClusterMirrorRequest extends AbstractRequest {
             CreateClusterMirrorRequestData data = new CreateClusterMirrorRequestData();
             data.setMirrorName(name);
             data.setTimeoutMs(timeoutMs);
-            CreateClusterMirrorRequestData.ClusterMirrorConfigCollection configsCollection = new CreateClusterMirrorRequestData.ClusterMirrorConfigCollection();
+            List<CreateClusterMirrorRequestData.ClusterMirrorConfig> configsCollection = new ArrayList<>();
             configs.forEach((key, value) -> {
                 configsCollection.add(new CreateClusterMirrorRequestData.ClusterMirrorConfig().setName(key).setValue(value));
             });

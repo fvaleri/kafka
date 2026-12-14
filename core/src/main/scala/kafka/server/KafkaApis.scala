@@ -4328,7 +4328,7 @@ class KafkaApis(val requestChannel: RequestChannel,
           .thenAccept { descriptions =>
             if (!descriptions.isEmpty) {
               if (data.topics() == null) {
-                data.setTopics(new StartMirrorTopicsRequestData.TopicMetadataCollection())
+                data.setTopics(new util.ArrayList[StartMirrorTopicsRequestData.TopicMetadata]())
               }
               val existingNames = data.topics().asScala.map(_.topicName()).toSet
               descriptions.forEach { (name, desc) =>
@@ -4388,7 +4388,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     // Resolve topic patterns against destination mirror topics
     if (data.topicPatterns() != null && !data.topicPatterns().isEmpty) {
       if (data.topics() == null) {
-        data.setTopics(new StopMirrorTopicsRequestData.TopicMetadataCollection())
+        data.setTopics(new util.ArrayList[StopMirrorTopicsRequestData.TopicMetadata]())
       }
       val existingNames = data.topics().asScala.map(_.topicName()).toSet.asJava
       val newNames = mirrorMetadataManager.resolveMirrorTopicPatterns(mirrorName, data.topicPatterns(),
@@ -4430,7 +4430,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     // Resolve topic patterns against destination mirror topics
     if (data.topicPatterns() != null && !data.topicPatterns().isEmpty) {
       if (data.topics() == null) {
-        data.setTopics(new PauseMirrorTopicsRequestData.TopicMetadataCollection())
+        data.setTopics(new util.ArrayList[PauseMirrorTopicsRequestData.TopicMetadata]())
       }
       val existingNames = data.topics().asScala.map(_.topicName()).toSet.asJava
       val newNames = mirrorMetadataManager.resolveMirrorTopicPatterns(mirrorName, data.topicPatterns(),
@@ -4472,7 +4472,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     // Resolve topic patterns against destination mirror topics
     if (data.topicPatterns() != null && !data.topicPatterns().isEmpty) {
       if (data.topics() == null) {
-        data.setTopics(new ResumeMirrorTopicsRequestData.TopicMetadataCollection())
+        data.setTopics(new util.ArrayList[ResumeMirrorTopicsRequestData.TopicMetadata]())
       }
       val existingNames = data.topics().asScala.map(_.topicName()).toSet.asJava
       val newNames = mirrorMetadataManager.resolveMirrorTopicPatterns(mirrorName, data.topicPatterns(),
@@ -4514,7 +4514,7 @@ class KafkaApis(val requestChannel: RequestChannel,
     // Resolve topic patterns against destination mirror topics
     if (data.topicPatterns() != null && !data.topicPatterns().isEmpty) {
       if (data.topics() == null) {
-        data.setTopics(new RecoverMirrorTopicsRequestData.TopicMetadataCollection())
+        data.setTopics(new util.ArrayList[RecoverMirrorTopicsRequestData.TopicMetadata]())
       }
       val existingNames = data.topics().asScala.map(_.topicName()).toSet.asJava
       val newNames = mirrorMetadataManager.resolveMirrorTopicPatterns(mirrorName, data.topicPatterns(),

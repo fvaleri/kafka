@@ -1231,7 +1231,7 @@ public class RequestResponseTest {
     }
 
     private StartMirrorTopicsRequest createStartMirrorTopicsRequest(short version) {
-        StartMirrorTopicsRequestData.TopicMetadataCollection topics = new StartMirrorTopicsRequestData.TopicMetadataCollection();
+        List<StartMirrorTopicsRequestData.TopicMetadata> topics = new ArrayList<>();
         topics.add(new StartMirrorTopicsRequestData.TopicMetadata()
                 .setTopicId(Uuid.randomUuid())
                 .setTopicName("topic")
@@ -1251,7 +1251,7 @@ public class RequestResponseTest {
     }
 
     private StopMirrorTopicsRequest createStopMirrorTopicsRequest(short version) {
-        StopMirrorTopicsRequestData.TopicMetadataCollection topics = new StopMirrorTopicsRequestData.TopicMetadataCollection();
+        List<StopMirrorTopicsRequestData.TopicMetadata> topics = new ArrayList<>();
         topics.add(new StopMirrorTopicsRequestData.TopicMetadata()
                 .setTopicName("topic")
         );
@@ -1317,7 +1317,7 @@ public class RequestResponseTest {
     }
 
     public ReadMirrorStatesRequest createReadMirrorStatesRequest(short version) {
-        ReadMirrorStatesRequestData.PartitionDataCollection partitions = new ReadMirrorStatesRequestData.PartitionDataCollection();
+        List<ReadMirrorStatesRequestData.PartitionData> partitions = new ArrayList<>();
         partitions.add(new ReadMirrorStatesRequestData.PartitionData().setPartitionIndex(0));
         ReadMirrorStatesRequestData.TopicMetadataCollection topics = new ReadMirrorStatesRequestData.TopicMetadataCollection();
         topics.add(new ReadMirrorStatesRequestData.TopicMetadata()
@@ -1347,7 +1347,7 @@ public class RequestResponseTest {
     }
 
     public WriteMirrorStatesRequest createWriteMirrorStatesRequest(short version) {
-        WriteMirrorStatesRequestData.PartitionDataCollection partitions = new WriteMirrorStatesRequestData.PartitionDataCollection();
+        List<WriteMirrorStatesRequestData.PartitionData> partitions = new ArrayList<>();
         partitions.add(new WriteMirrorStatesRequestData.PartitionData()
                 .setPartitionIndex(0)
                 .setLastMirrorEpoch(0)
@@ -1379,7 +1379,7 @@ public class RequestResponseTest {
     }
 
     public PauseMirrorTopicsRequest createPauseMirrorTopicsRequest(short version) {
-        PauseMirrorTopicsRequestData.TopicMetadataCollection topics = new PauseMirrorTopicsRequestData.TopicMetadataCollection();
+        List<PauseMirrorTopicsRequestData.TopicMetadata> topics = new ArrayList<>();
         topics.add(new PauseMirrorTopicsRequestData.TopicMetadata()
                 .setTopicName("topic")
         );
@@ -1398,7 +1398,7 @@ public class RequestResponseTest {
     }
 
     public ResumeMirrorTopicsRequest createResumeMirrorTopicsRequest(short version) {
-        ResumeMirrorTopicsRequestData.TopicMetadataCollection topics = new ResumeMirrorTopicsRequestData.TopicMetadataCollection();
+        List<ResumeMirrorTopicsRequestData.TopicMetadata> topics = new ArrayList<>();
         topics.add(new ResumeMirrorTopicsRequestData.TopicMetadata()
                 .setTopicName("topic")
         );
@@ -1428,7 +1428,7 @@ public class RequestResponseTest {
     }
 
     public ReadMirrorOffsetsRequest createReadMirrorOffsetsRequest(short version) {
-        ReadMirrorOffsetsRequestData.TopicDataCollection topics = new ReadMirrorOffsetsRequestData.TopicDataCollection();
+        List<ReadMirrorOffsetsRequestData.TopicData> topics = new ArrayList<>();
         topics.add(new ReadMirrorOffsetsRequestData.TopicData()
                 .setTopicName("topic")
                 .setPartitions(List.of(0)));
@@ -1454,7 +1454,7 @@ public class RequestResponseTest {
     }
 
     public BumpLeaderEpochsRequest createBumpLeaderEpochsRequest(short version) {
-        BumpLeaderEpochsRequestData.LeaderEpochStateCollection partitions = new BumpLeaderEpochsRequestData.LeaderEpochStateCollection();
+        List<BumpLeaderEpochsRequestData.LeaderEpochState> partitions = new ArrayList<>();
         partitions.add(new BumpLeaderEpochsRequestData.LeaderEpochState()
                 .setMinLeaderEpoch(1)
                 .setPartitionIndex(1));
@@ -3515,7 +3515,7 @@ public class RequestResponseTest {
     private CreateClusterMirrorRequest createCreateClusterMirrorRequest(short version) {
         CreateClusterMirrorRequestData data = new CreateClusterMirrorRequestData()
                 .setMirrorName("test-mirror");
-        CreateClusterMirrorRequestData.ClusterMirrorConfigCollection configsCollection = new CreateClusterMirrorRequestData.ClusterMirrorConfigCollection();
+        List<CreateClusterMirrorRequestData.ClusterMirrorConfig> configsCollection = new ArrayList<>();
         configsCollection.add(new CreateClusterMirrorRequestData.ClusterMirrorConfig().setName("config1").setValue("value1"));
         data.setConfig(configsCollection);
         return new CreateClusterMirrorRequest.Builder(data).build(version);
