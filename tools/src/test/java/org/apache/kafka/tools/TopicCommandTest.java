@@ -1025,6 +1025,8 @@ public class TopicCommandTest {
                 "Unexpected Topic " + rows[0] + " received. Expect " + String.format("Topic: %s", testTopicName));
         assertTrue(rows[0].contains("Leader: none\tReplicas: 0\tIsr:"),
                 "Rows did not contain 'Leader: none\tReplicas: 0\tIsr:'");
+        assertTrue(rows[0].contains("\tOffline: 0"),
+                "Rows did not contain '\\tOffline: 0'");
     }
 
     @ClusterTest(brokers = 3)

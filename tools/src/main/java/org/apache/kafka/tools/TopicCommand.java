@@ -348,6 +348,11 @@ public abstract class TopicCommand {
             System.out.print("\tIsr: " + info.isr().stream()
                 .map(node -> Integer.toString(node.id()))
                 .collect(Collectors.joining(",")));
+            if (info.offlineReplicas() != null && !info.offlineReplicas().isEmpty()) {
+                System.out.print("\tOffline: " + info.offlineReplicas().stream()
+                    .map(node -> Integer.toString(node.id()))
+                    .collect(Collectors.joining(",")));
+            }
             if (reassignment != null) {
                 System.out.print("\tAdding Replicas: " + reassignment.addingReplicas().stream()
                     .map(Object::toString)

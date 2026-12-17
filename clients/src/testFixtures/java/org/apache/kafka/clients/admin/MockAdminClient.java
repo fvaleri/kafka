@@ -308,6 +308,9 @@ public class MockAdminClient extends AdminClient {
             if (!brokers.containsAll(partition.isr())) {
                 throw new IllegalArgumentException("Unknown brokers in isr list");
             }
+            if (partition.offlineReplicas() != null && !brokers.containsAll(partition.offlineReplicas())) {
+                throw new IllegalArgumentException("Unknown brokers in offline replica list");
+            }
         }
         ArrayList<String> logDirs = new ArrayList<>();
         for (TopicPartitionInfo partition : partitions) {
@@ -411,7 +414,7 @@ public class MockAdminClient extends AdminClient {
             // Partitions start off on the first log directory of each broker, for now.
             List<String> logDirs = new ArrayList<>(numberOfPartitions);
             for (int i = 0; i < numberOfPartitions; i++) {
-                partitions.add(new TopicPartitionInfo(i, brokers.get(0), replicas, Collections.emptyList(), Collections.emptyList(), Collections.emptyList()));
+                partitions.add(new TopicPartitionInfo(i, brokers.get(0), replicas, Collections.emptyList(), Collections.emptyList(), Collections.emptyList(), Collections.emptyList()));
                 logDirs.add(brokerLogDirs.get(partitions.get(i).leader().id()).get(0));
             }
             Uuid topicId = Uuid.randomUuid();

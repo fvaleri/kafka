@@ -705,8 +705,11 @@ public class KafkaAdminClientTopicTest extends KafkaAdminClientTestBase {
             assertEquals(2, topicDescription.partitions().size());
             assertEquals(0, topicDescription.partitions().get(0).partition());
             assertEquals(1, topicDescription.partitions().get(1).partition());
+            assertEquals(asList(2), topicDescription.partitions().get(0).offlineReplicas().stream().map(Node::id).collect(Collectors.toList()));
+            assertEquals(asList(2), topicDescription.partitions().get(1).offlineReplicas().stream().map(Node::id).collect(Collectors.toList()));
             topicDescription = topicDescriptions.get(topicName1);
             assertEquals(1, topicDescription.partitions().size());
+            assertEquals(asList(2), topicDescription.partitions().get(0).offlineReplicas().stream().map(Node::id).collect(Collectors.toList()));
             assertNull(topicDescription.authorizedOperations());
         }
     }
@@ -1518,6 +1521,7 @@ public class KafkaAdminClientTopicTest extends KafkaAdminClientTestBase {
             DescribeTopicsResult describeTopicsresult = env.adminClient().describeTopics(topicIds);
             Map<Uuid, TopicDescription> allTopicIds = describeTopicsresult.allTopicIds().get();
             assertEquals(topicName, allTopicIds.get(topicId).name());
+            assertEquals(singletonList(leader), allTopicIds.get(topicId).partitions().get(0).offlineReplicas());
 
             // ID not exist in brokers
             Uuid nonExistID = Uuid.randomUuid();
@@ -2849,6 +2853,7 @@ public class KafkaAdminClientTopicTest extends KafkaAdminClientTestBase {
                 .setLeaderId(0)
                 .setEligibleLeaderReplicas(singletonList(1))
                 .setLastKnownElr(singletonList(2))
+                .setOfflineReplicas(singletonList(2))
                 .setPartitionIndex(partition)
                 .setReplicaNodes(asList(0, 1, 2)))
         );

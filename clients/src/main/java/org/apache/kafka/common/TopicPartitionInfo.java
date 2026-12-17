@@ -35,6 +35,7 @@ public class TopicPartitionInfo {
     private final List<Node> isr;
     private final List<Node> elr;
     private final List<Node> lastKnownElr;
+    private final List<Node> offlineReplicas;
 
     /**
      * Create an instance of this class with the provided parameters.
@@ -44,9 +45,28 @@ public class TopicPartitionInfo {
      * @param replicas the replicas of the partition in the same order as the replica assignment (the preferred replica
      *                 is the head of the list)
      * @param isr the in-sync replicas
-     * @param elr the eligible leader replicas
-     * @param lastKnownElr the last known eligible leader replicas.
+     * @param elr the eligible leader replicas, or null if unknown
+     * @param lastKnownElr the last known eligible leader replicas, or null if unknown
+     * @param offlineReplicas the replicas of the partition that are offline, or null if unknown.
      */
+    public TopicPartitionInfo(
+        int partition,
+        Node leader,
+        List<Node> replicas,
+        List<Node> isr,
+        List<Node> elr,
+        List<Node> lastKnownElr,
+        List<Node> offlineReplicas
+    ) {
+        this.partition = partition;
+        this.leader = leader;
+        this.replicas = Collections.unmodifiableList(replicas);
+        this.isr = Collections.unmodifiableList(isr);
+        this.elr = elr == null ? null : Collections.unmodifiableList(elr);
+        this.lastKnownElr = lastKnownElr == null ? null : Collections.unmodifiableList(lastKnownElr);
+        this.offlineReplicas = offlineReplicas == null ? null : Collections.unmodifiableList(offlineReplicas);
+    }
+
     public TopicPartitionInfo(
         int partition,
         Node leader,
@@ -61,6 +81,7 @@ public class TopicPartitionInfo {
         this.isr = Collections.unmodifiableList(isr);
         this.elr = Collections.unmodifiableList(elr);
         this.lastKnownElr = Collections.unmodifiableList(lastKnownElr);
+        this.offlineReplicas = null;
     }
 
     public TopicPartitionInfo(int partition, Node leader, List<Node> replicas, List<Node> isr) {
@@ -70,6 +91,7 @@ public class TopicPartitionInfo {
         this.isr = Collections.unmodifiableList(isr);
         this.elr = null;
         this.lastKnownElr = null;
+        this.offlineReplicas = null;
     }
 
     /**
@@ -117,13 +139,25 @@ public class TopicPartitionInfo {
         return lastKnownElr;
     }
 
+    /**
+     * Return the offline replicas of the partition. A replica is reported offline when the broker hosting it
+     * is not registered, is fenced, does not expose the requested listener, or hosts the partition in a log
+     * directory that is not online. This information is served from the handling broker's metadata cache and
+     * is therefore eventually consistent with the controller's view. Note that the ordering of the result is
+     * unspecified. Null if this information was not provided.
+     */
+    public List<Node> offlineReplicas() {
+        return offlineReplicas;
+    }
+
     @Override
     public String toString() {
         String elrString = elr != null ? elr.stream().map(Node::toString).collect(Collectors.joining(", ")) : "N/A";
         String lastKnownElrString = lastKnownElr != null ? lastKnownElr.stream().map(Node::toString).collect(Collectors.joining(", ")) : "N/A";
+        String offlineReplicasString = offlineReplicas != null ? offlineReplicas.stream().map(Node::toString).collect(Collectors.joining(", ")) : "N/A";
         return "(partition=" + partition + ", leader=" + leader + ", replicas=" +
             replicas.stream().map(Node::toString).collect(Collectors.joining(", ")) + ", isr=" + isr.stream().map(Node::toString).collect(Collectors.joining(", ")) +
-            ", elr=" + elrString + ", lastKnownElr=" + lastKnownElrString + ")";
+            ", elr=" + elrString + ", lastKnownElr=" + lastKnownElrString + ", offlineReplicas=" + offlineReplicasString + ")";
     }
 
     @Override
@@ -138,7 +172,8 @@ public class TopicPartitionInfo {
             Objects.equals(replicas, that.replicas) &&
             Objects.equals(isr, that.isr) &&
             Objects.equals(elr, that.elr) &&
-            Objects.equals(lastKnownElr, that.lastKnownElr);
+            Objects.equals(lastKnownElr, that.lastKnownElr) &&
+            Objects.equals(offlineReplicas, that.offlineReplicas);
     }
 
     @Override
@@ -149,6 +184,7 @@ public class TopicPartitionInfo {
         result = 31 * result + (isr != null ? isr.hashCode() : 0);
         result = 31 * result + (elr != null ? elr.hashCode() : 0);
         result = 31 * result + (lastKnownElr != null ? lastKnownElr.hashCode() : 0);
+        result = 31 * result + (offlineReplicas != null ? offlineReplicas.hashCode() : 0);
         return result;
     }
 }
