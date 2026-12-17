@@ -38,19 +38,8 @@ public final class LocalReplicaChanges {
     private final Map<String, Uuid> topicIds;
     // partitions for which directory id changes or newly added to the broker
     private final Map<TopicIdPartition, Uuid> directoryIds;
-    // topic name -> mirror topic state map in leaders
-    private final Map<Uuid, MirrorTopicState> mirrorTopicStates;
-
-    LocalReplicaChanges(
-        Set<TopicPartition> deletes,
-        Map<TopicPartition, PartitionInfo> electedLeaders,
-        Map<TopicPartition, PartitionInfo> leaders,
-        Map<TopicPartition, PartitionInfo> followers,
-        Map<String, Uuid> topicIds,
-        Map<TopicIdPartition, Uuid> directoryIds
-    ) {
-        this(deletes, electedLeaders, leaders, followers, topicIds, directoryIds, Map.of());
-    }
+    // topic id -> mirror map
+    private final Map<Uuid, TopicImage.Mirror> mirrorTopicStates;
 
     LocalReplicaChanges(
             Set<TopicPartition> deletes,
@@ -59,7 +48,7 @@ public final class LocalReplicaChanges {
             Map<TopicPartition, PartitionInfo> followers,
             Map<String, Uuid> topicIds,
             Map<TopicIdPartition, Uuid> directoryIds,
-            Map<Uuid, MirrorTopicState> mirrorTopicStates
+            Map<Uuid, TopicImage.Mirror> mirrorTopicStates
     ) {
         this.deletes = deletes;
         this.electedLeaders = electedLeaders;
@@ -94,7 +83,7 @@ public final class LocalReplicaChanges {
         return directoryIds;
     }
 
-    public Map<Uuid, MirrorTopicState> mirrorTopicStates() {
+    public Map<Uuid, TopicImage.Mirror> mirrorTopicStates() {
         return mirrorTopicStates;
     }
 
@@ -134,6 +123,4 @@ public final class LocalReplicaChanges {
             return String.format("PartitionInfo(topicId = %s, partition = %s)", topicId, partition);
         }
     }
-
-    public record MirrorTopicState(String mirrorName, byte desiredMirrorState) { }
 }

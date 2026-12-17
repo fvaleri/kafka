@@ -35,6 +35,7 @@ import org.apache.kafka.common.requests.OffsetsForLeaderEpochResponse.{UNDEFINED
 import org.apache.kafka.common.requests._
 import org.apache.kafka.common.utils.Time
 import org.apache.kafka.common.{DirectoryId, IsolationLevel, TopicIdPartition, TopicPartition, Uuid, PartitionState => JPartitionState}
+import org.apache.kafka.image.TopicImage
 import org.apache.kafka.metadata.{LeaderAndIsr, LeaderRecoveryState, MetadataCache}
 import org.apache.kafka.server.mirror.MirrorPartitionState
 import org.apache.kafka.server.common.RequestLocal
@@ -1437,10 +1438,10 @@ class Partition(val topicPartition: TopicPartition,
     metadataCache match {
       case kraftMetadataCache: KRaftMetadataCache if (kraftMetadataCache.currentImage() != null && kraftMetadataCache.currentImage().topics() != null) =>
         val topicImage = kraftMetadataCache.currentImage().topics().getTopic(topic)
-        if (topicImage != null && topicImage.mirrorName() != null) {
-          Optional.of(topicImage.mirrorName())
-        } else {
-          Optional.empty()
+        if (topicImage == null) Optional.empty()
+        else topicImage.mirror() match {
+          case boundMirror: TopicImage.BoundMirror => Optional.of(boundMirror.name())
+          case _ => Optional.empty()
         }
       case _ => Optional.empty()
     }
@@ -1450,7 +1451,11 @@ class Partition(val topicPartition: TopicPartition,
     metadataCache match {
       case kraftMetadataCache: KRaftMetadataCache if (kraftMetadataCache.currentImage() != null && kraftMetadataCache.currentImage().topics() != null) =>
         val topicImage = kraftMetadataCache.currentImage().topics().getTopic(topic)
-        if (topicImage != null) topicImage.desiredMirrorState() else MirrorPartitionState.UNKNOWN.value()
+        if (topicImage == null) MirrorPartitionState.UNKNOWN.value()
+        else topicImage.mirror() match {
+          case boundMirror: TopicImage.BoundMirror => boundMirror.desiredState().value()
+          case _ => MirrorPartitionState.UNKNOWN.value()
+        }
       case _ => MirrorPartitionState.UNKNOWN.value()
     }
   }

@@ -171,9 +171,6 @@ class MirrorRequestValidator {
             boolean allowMissingTopics,
             MetadataImage currentImage,
             Map<String, Set<Integer>> partitions) {
-        Set<Byte> allowedTopicDesiredStateValues = allowedTopicDesiredStates.stream()
-                .map(MirrorPartitionState::value).collect(Collectors.toSet());
-
         for (String topic : topicNames) {
             TopicImage topicImage = currentImage.topics().getTopic(topic);
             if (topicImage == null) {
@@ -183,9 +180,11 @@ class MirrorRequestValidator {
                 }
                 continue;
             }
-            if (!allowedTopicDesiredStateValues.contains(topicImage.desiredMirrorState())) {
+            MirrorPartitionState desiredState = topicImage.mirror() instanceof TopicImage.BoundMirror boundMirror
+                    ? boundMirror.desiredState() : MirrorPartitionState.UNKNOWN;
+            if (!allowedTopicDesiredStates.contains(desiredState)) {
                 log.error("Topic {} desired state is {}, expected one of {}",
-                        topic, MirrorPartitionState.fromValue(topicImage.desiredMirrorState()), allowedTopicDesiredStates);
+                        topic, desiredState, allowedTopicDesiredStates);
                 return Optional.of(Errors.INVALID_CLUSTER_MIRROR_STATE);
             }
             for (int i = 0; i < topicImage.partitions().size(); i++) {

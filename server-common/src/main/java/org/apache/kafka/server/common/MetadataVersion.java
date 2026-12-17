@@ -225,7 +225,7 @@ public enum MetadataVersion {
         return this.isAtLeast(IBP_4_0_IV1);
     }
 
-    public boolean isClusterMirrorSupported() {
+    public boolean isClusterMirroringSupported() {
         return this.isAtLeast(IBP_4_2_IV2);
     }
 
@@ -259,7 +259,7 @@ public enum MetadataVersion {
     }
 
     public short partitionChangeRecordVersion() {
-        if (isClusterMirrorSupported()) {
+        if (isClusterMirroringSupported()) {
             return (short) 3;
         } else if (isElrSupported()) {
             return (short) 2;

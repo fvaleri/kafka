@@ -115,8 +115,9 @@ public final class MirrorMetadataUtils {
     public static Set<String> getMirrorTopics(MetadataImage image, String mirrorName,
                                               Set<MirrorPartitionState> includeStates) {
         return image.topics().topicsById().values().stream()
-                .filter(topicImage -> mirrorName.equals(topicImage.mirrorName())
-                        && includeStates.contains(MirrorPartitionState.fromValue(topicImage.desiredMirrorState())))
+                .filter(topicImage -> topicImage.mirror() instanceof TopicImage.BoundMirror boundMirror
+                        && mirrorName.equals(boundMirror.name())
+                        && includeStates.contains(boundMirror.desiredState()))
                 .map(TopicImage::name)
                 .collect(Collectors.toSet());
     }
@@ -130,7 +131,7 @@ public final class MirrorMetadataUtils {
     public static Map<String, Set<Integer>> getMirrorTopicPartitions(MetadataImage image, String mirrorName) {
         Map<String, Set<Integer>> result = new HashMap<>();
         image.topics().topicsById().values().forEach(topicImage -> {
-            if (mirrorName.equals(topicImage.mirrorName())) {
+            if (topicImage.mirror() instanceof TopicImage.BoundMirror boundMirror && mirrorName.equals(boundMirror.name())) {
                 Set<Integer> partitions = new HashSet<>();
                 for (int i = 0; i < topicImage.partitions().size(); i++) {
                     partitions.add(i);
@@ -164,8 +165,8 @@ public final class MirrorMetadataUtils {
      */
     public static MirrorPartitionState getDesiredMirrorState(MetadataImage image, String topic) {
         TopicImage topicImage = image.topics().getTopic(topic);
-        return topicImage != null
-                ? MirrorPartitionState.fromValue(topicImage.desiredMirrorState()) : MirrorPartitionState.UNKNOWN;
+        return topicImage != null && topicImage.mirror() instanceof TopicImage.BoundMirror boundMirror
+                ? boundMirror.desiredState() : MirrorPartitionState.UNKNOWN;
     }
 
     /**
@@ -203,8 +204,8 @@ public final class MirrorMetadataUtils {
     public static Map<TopicPartition, String> getMirrorPartitionsLedBy(MetadataImage image, int nodeId) {
         Map<TopicPartition, String> result = new HashMap<>();
         image.topics().topicsByName().values().forEach(topicImage -> {
-            if (topicImage.mirrorName() != null) {
-                getPartitionsLedBy(topicImage, nodeId).forEach(tp -> result.put(tp, topicImage.mirrorName()));
+            if (topicImage.mirror() instanceof TopicImage.BoundMirror boundMirror) {
+                getPartitionsLedBy(topicImage, nodeId).forEach(tp -> result.put(tp, boundMirror.name()));
             }
         });
         return result;

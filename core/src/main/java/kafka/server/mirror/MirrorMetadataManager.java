@@ -280,8 +280,8 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
 
         // This broker became leader for a mirror partition
         localReplicaChanges.leaders().keySet().forEach(tp -> {
-            String mirrorName = image.topics().getTopic(tp.topic()).mirrorName();
-            if (mirrorName != null && configuredMirrors.contains(mirrorName)) {
+            if (image.topics().getTopic(tp.topic()).mirror() instanceof TopicImage.BoundMirror boundMirror
+                    && configuredMirrors.contains(boundMirror.name())) {
                 result.add(tp);
             }
         });
@@ -293,10 +293,10 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
         // This broker lost leadership of a mirror partition: drop its in-flight state,
         // and its cached metadata unless this broker also hosts its coordinator
         localReplicaChanges.followers().keySet().forEach(tp -> {
-            String mirrorName = image.topics().getTopic(tp.topic()).mirrorName();
-            if (mirrorName == null) {
+            if (!(image.topics().getTopic(tp.topic()).mirror() instanceof TopicImage.BoundMirror boundMirror)) {
                 return;
             }
+            String mirrorName = boundMirror.name();
             pendingStateTransitions.remove(tp);
             epochBumper.removePartitions(Set.of(tp));
             if (!coordSender.isLocalCoordinatorFor(mirrorName, metadataCache.getTopicId(tp.topic()), tp.partition())) {
@@ -378,8 +378,8 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
     private void addMirrorLeaderPartitions(TopicImage topicImage,
                                            Set<String> configuredMirrors,
                                            Set<TopicPartition> result) {
-        if (topicImage == null || topicImage.mirrorName() == null
-                || !configuredMirrors.contains(topicImage.mirrorName())) {
+        if (topicImage == null || !(topicImage.mirror() instanceof TopicImage.BoundMirror boundMirror)
+                || !configuredMirrors.contains(boundMirror.name())) {
             return;
         }
         result.addAll(MirrorMetadataUtils.getPartitionsLedBy(topicImage, nodeId));
@@ -427,9 +427,9 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
         Map<String, Map<String, Set<Integer>>> partitionsByMirror = new HashMap<>();
         topicPartitions.forEach(tp -> {
             TopicImage topicImage = metadataImage.topics().getTopic(tp.topic());
-            if (topicImage != null && topicImage.mirrorName() != null
-                    && configuredMirrors.contains(topicImage.mirrorName())) {
-                partitionsByMirror.computeIfAbsent(topicImage.mirrorName(), k -> new HashMap<>())
+            if (topicImage != null && topicImage.mirror() instanceof TopicImage.BoundMirror boundMirror
+                    && configuredMirrors.contains(boundMirror.name())) {
+                partitionsByMirror.computeIfAbsent(boundMirror.name(), k -> new HashMap<>())
                         .computeIfAbsent(tp.topic(), k -> new HashSet<>())
                         .add(tp.partition());
             }
@@ -1267,15 +1267,15 @@ public final class MirrorMetadataManager implements MetadataManagerBridge, Metad
             return false;
         }
 
-        if (topicImage.mirrorName() == null || topicImage.mirrorName().isBlank()) {
+        if (!(topicImage.mirror() instanceof TopicImage.BoundMirror boundMirror)) {
             return true;
         }
 
-        if (topicImage.desiredMirrorState() != MirrorPartitionState.STOPPED.value()) {
+        if (boundMirror.desiredState() != MirrorPartitionState.STOPPED) {
             return false;
         }
 
-        MirrorPartition mp = new MirrorPartition(topicImage.mirrorName(), topicImage.id(), tp.partition());
+        MirrorPartition mp = new MirrorPartition(boundMirror.name(), topicImage.id(), tp.partition());
         return mirrorCache.getMetadata(mp).state() == MirrorPartitionState.STOPPED;
     }
 

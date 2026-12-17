@@ -208,7 +208,7 @@ class MetadataVersionTest {
     @EnumSource(value = MetadataVersion.class)
     public void testPartitionChangeRecordVersion(MetadataVersion metadataVersion) {
         final short expectedVersion;
-        if (metadataVersion.isClusterMirrorSupported()) {
+        if (metadataVersion.isClusterMirroringSupported()) {
             expectedVersion = (short) 3;
         } else if (metadataVersion.isElrSupported()) {
             expectedVersion = (short) 2;
